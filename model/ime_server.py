@@ -16,13 +16,6 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import torch
-import torch.nn.functional as F
-from peft import PeftModel
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from transformers.cache_utils import DynamicCache
-
 from model.ranker import FusedRerankResult, KeystrokeRanker, fuse_ranker_scores
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +26,7 @@ DICT_PATH = Path(r"C:\Users\xu762\AppData\Roaming\Rime\cn_dicts\8105.dict.yaml")
 
 HOST = "127.0.0.1"
 PORT = 18765
+MAX_LINE_BYTES = 65536
 
 QWERTY_NEIGHBORS = {
     'q': 'wa', 'w': 'qase', 'e': 'wsdr', 'r': 'edft', 't': 'rfgy',
@@ -147,6 +141,9 @@ class IMEInferenceEngine:
         self.cache_lock = threading.Lock()
         self.resp_cache: dict[tuple[str, str], list[str]] = {}
         self.inflight: dict[tuple[str, str], threading.Event] = {}
+        self._prewarm_cond = threading.Condition(self.cache_lock)
+        self._pending_prewarm: tuple[str, str] | None = None
+        self._prewarm_worker: threading.Thread | None = None
 
         self.ranker: KeystrokeRanker | None = None
         if (ranker_dir / "lm_step.ort").exists():
@@ -162,8 +159,21 @@ class IMEInferenceEngine:
         self.root = None
         self.tok_text: dict[int, str] = {}
         self.typed_map: dict[str, dict[str, float]] = {}
+        self._torch = None
+        self._F = None
+        self._DynamicCache = None
 
         if load_tier3:
+            import torch
+            import torch.nn.functional as F
+            from peft import PeftModel
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from transformers.cache_utils import DynamicCache
+
+            self._torch = torch
+            self._F = F
+            self._DynamicCache = DynamicCache
+
             print("Loading Tier 3 Qwen3-0.6B LoRA + Pinyin Trie...")
             self.char_readings = load_char_readings(DICT_PATH)
             self.tok = AutoTokenizer.from_pretrained(str(MODEL_DIR), local_files_only=True)
@@ -183,8 +193,20 @@ class IMEInferenceEngine:
 
         print(f"Engine ready in {time.perf_counter()-t0:.2f}s")
 
+    def _prewarm_loop(self) -> None:
+        while True:
+            with self._prewarm_cond:
+                while self._pending_prewarm is None:
+                    self._prewarm_cond.wait()
+                ck = self._pending_prewarm
+                self._pending_prewarm = None
+            try:
+                self.predict(ck[0], ck[1])
+            except Exception:
+                pass
+
     def prewarm_tier3(self, ctx: str, keys: str) -> bool:
-        """Launch non-blocking background Tier 3 prediction to populate resp_cache."""
+        """Schedule background Tier 3 prediction using a single latest-wins slot."""
         if self.model is None:
             return False
         keys_clean = keys.lower().strip()
@@ -192,18 +214,26 @@ class IMEInferenceEngine:
             return False
         ctx_trim = ctx[-28:] if ctx else ""
         ck = (ctx_trim, keys_clean)
-        with self.cache_lock:
-            if ck in self.resp_cache or ck in self.inflight:
-                return False
-
-        def _worker() -> None:
-            try:
-                self.predict(ctx_trim, keys_clean)
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
+        with self._prewarm_cond:
+            if ck in self.resp_cache:
+                return bool(self.resp_cache[ck])
+            if ck in self.inflight:
+                return True
+            self._pending_prewarm = ck
+            if self._prewarm_worker is None or not self._prewarm_worker.is_alive():
+                self._prewarm_worker = threading.Thread(target=self._prewarm_loop, daemon=True)
+                self._prewarm_worker.start()
+            self._prewarm_cond.notify()
         return True
+
+    def get_cached_tier3(self, ctx: str, keys: str) -> list[str]:
+        """Return already-cached Tier 3 candidates without blocking on GPU inference."""
+        keys_clean = keys.lower().strip()
+        if not keys_clean or not keys_clean.isalpha() or len(keys_clean) > 36:
+            return []
+        ctx_trim = ctx[-28:] if ctx else ""
+        with self.cache_lock:
+            return list(self.resp_cache.get((ctx_trim, keys_clean), ()))
 
     def rerank_candidates(
         self,
@@ -217,9 +247,8 @@ class IMEInferenceEngine:
         t_s = time.perf_counter()
         if not candidates:
             empty = FusedRerankResult(order=[], cands=[], scores=[], promoted=False, low_conf=True)
-            if prewarm and fragmented and keys:
-                self.prewarm_tier3(ctx, keys)
-            return empty, 0.0, False
+            prewarmed = self.prewarm_tier3(ctx, keys) if (prewarm and fragmented and keys) else False
+            return empty, 0.0, prewarmed
 
         if self.ranker is None:
             passthrough = FusedRerankResult(
@@ -229,9 +258,8 @@ class IMEInferenceEngine:
                 promoted=False,
                 low_conf=fragmented,
             )
-            if prewarm and fragmented and keys:
-                self.prewarm_tier3(ctx, keys)
-            return passthrough, (time.perf_counter() - t_s) * 1000, False
+            prewarmed = self.prewarm_tier3(ctx, keys) if (prewarm and fragmented and keys) else False
+            return passthrough, (time.perf_counter() - t_s) * 1000, prewarmed
 
         with self.ranker_lock:
             lm_scores = self.ranker.score_candidates(ctx, candidates)
@@ -273,10 +301,12 @@ class IMEInferenceEngine:
         memo[pos] = res
         return res
 
-    @torch.no_grad()
     def predict(self, ctx: str, keys: str, beam_width: int = 2, progress_bonus: float = 4.2) -> tuple[list[str], float]:
         if self.model is None or self.root is None or self.tok is None:
             return [], 0.0
+        torch = self._torch
+        F = self._F
+        DynamicCache = self._DynamicCache
         keys = keys.lower().strip()
         if not keys or not keys.isalpha() or len(keys) > 36:
             return [], 0.0
@@ -300,7 +330,7 @@ class IMEInferenceEngine:
                 return self.resp_cache.get(ck, []), 0.1
 
         try:
-            with self.gpu_lock:
+            with self.gpu_lock, torch.no_grad():
                 with self.cache_lock:
                     if ck in self.resp_cache:
                         return self.resp_cache[ck], 0.1
@@ -414,7 +444,12 @@ def dispatch_request(engine: Any, req: dict[str, Any]) -> dict[str, Any]:
             "ms": round(ms, 2),
         }
 
-    cands, ms = engine.predict(ctx, str(req.get("keys", "")))
+    keys = str(req.get("keys", ""))
+    if req.get("cache_only"):
+        cands = engine.get_cached_tier3(ctx, keys)
+        return {"cands": cands, "ms": 0.1, "cached": True}
+
+    cands, ms = engine.predict(ctx, keys)
     return {"cands": cands, "ms": round(ms, 1)}
 
 
@@ -427,6 +462,8 @@ def handle_client(conn: socket.socket, engine: Any):
                 if not chunk:
                     return
                 buf += chunk
+                if len(buf) > MAX_LINE_BYTES:
+                    return
             line_bytes, buf = buf.split(b"\n", 1)
             line = line_bytes.decode("utf-8", errors="ignore").strip()
             if not line:

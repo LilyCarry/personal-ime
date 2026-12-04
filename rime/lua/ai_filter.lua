@@ -57,6 +57,11 @@ local function parse_order(json_str)
     return #res > 0 and res or nil
 end
 
+local function parse_bool_field(json_str, key)
+    if not json_str or #json_str == 0 then return false end
+    return json_str:match('"' .. key .. '"%s*:%s*true') ~= nil
+end
+
 local function utf8_tail(text, max_chars)
     if not text or #text == 0 then return "" end
     local len = utf8.len(text)
@@ -86,6 +91,7 @@ function M.init(env)
     env.tier3_cache_cands = {}
     env.rank_cache_key = nil
     env.rank_cache_order = nil
+    env.rank_cache_prewarmed = false
 
     env.ai_commit_notifier = env.engine.context.commit_notifier:connect(function(ctx)
         pcall(function()
@@ -104,7 +110,9 @@ function M.init(env)
             end
             env.tier3_cache_key = nil
             env.rank_cache_key = nil
+            env.rank_cache_prewarmed = false
             ctx:set_property("ai_paged_input", "")
+            ctx:set_property("ai_prewarm_input", "")
         end)
     end)
 end
@@ -125,12 +133,12 @@ local function query_tier3(env, prev_ctx, clean_keys)
     return ai_cands
 end
 
-local function yield_tier3_merged(input, ai_cands, start_pos, end_pos)
+local function yield_tier3_merged(input, ai_cands, start_pos, end_pos, preserve_end)
     local seen = {}
     local rime_cands = {}
     local idx = 0
     for cand in input:iter() do
-        if idx == 0 then
+        if idx == 0 and (not preserve_end or end_pos <= start_pos) then
             start_pos = cand.start
             end_pos = cand._end
         end
@@ -198,12 +206,13 @@ function M.func(input, env)
     if tier3_keys and #tier3_keys >= 2 and #tier3_keys <= 32 then
         local ai_cands = query_tier3(env, prev_ctx, tier3_keys)
         if #ai_cands > 0 then
-            yield_tier3_merged(input, ai_cands, start_pos, #raw)
+            local tier3_end = quote_keys and #raw or end_pos
+            yield_tier3_merged(input, ai_cands, start_pos, tier3_end, quote_keys ~= nil)
             return
         end
     end
 
-    -- 路径 B：日常纯字母输入走 Tier 2 通用上下文 Ranker（仅重排完整覆盖全串的多字候选）
+    -- 路径 B：日常纯字母输入走 Tier 2 通用上下文 Ranker（仅在完整覆盖全串的多字候选原槽位内重排）
     local seg_keys = raw:sub(start_pos + 1, end_pos)
     if not seg_keys:match("^[a-z]+$") or #seg_keys < 2 or #seg_keys > 32 then
         for cand in input:iter() do
@@ -224,22 +233,20 @@ function M.func(input, env)
         return
     end
 
-    local protected_head = {}
+    local full_slots = {}
     local full_cands = {}
     local full_texts = {}
-    local tail_cands = {}
     local allow_head = true
 
-    for _, cand in ipairs(rime_cands) do
+    for i, cand in ipairs(rime_cands) do
         if allow_head and cand.type == "recent" then
-            table.insert(protected_head, cand)
+            -- 保护前置 [忆] 短期记忆候选位置不变
         else
             allow_head = false
             if cand._end == end_pos and utf8_len_safe(cand.text) >= 2 and #full_cands < 16 then
+                table.insert(full_slots, i)
                 table.insert(full_cands, cand)
                 table.insert(full_texts, cand.text)
-            else
-                table.insert(tail_cands, cand)
             end
         end
     end
@@ -248,10 +255,12 @@ function M.func(input, env)
     local fragmented = (top1._end < end_pos) or (#seg_keys >= 4 and utf8_len_safe(top1.text) <= 1)
 
     local order = nil
+    local prewarmed = false
     if #full_cands >= 2 or (fragmented and #seg_keys >= 4) then
         local ck = prev_ctx .. "\t" .. seg_keys .. "\t" .. table.concat(full_texts, "\x1f") .. "\t" .. (fragmented and "1" or "0")
         if env.rank_cache_key == ck then
             order = env.rank_cache_order
+            prewarmed = env.rank_cache_prewarmed
         else
             local payload = string.format(
                 '{"mode":"rerank","ctx":"%s","keys":"%s","cands":%s,"prewarm":true,"fragmented":%s}',
@@ -263,38 +272,31 @@ function M.func(input, env)
             local ok, resp = pcall(bridge.query, "127.0.0.1", 18765, payload, 35)
             if ok and resp then
                 order = parse_order(resp)
+                prewarmed = parse_bool_field(resp, "prewarmed")
             end
             env.rank_cache_key = ck
             env.rank_cache_order = order
+            env.rank_cache_prewarmed = prewarmed
+        end
+    end
+
+    if prewarmed then
+        ctx:set_property("ai_prewarm_input", raw)
+    elseif ctx:get_property("ai_prewarm_input") == raw then
+        ctx:set_property("ai_prewarm_input", "")
+    end
+
+    if order and #order == #full_cands then
+        for k, slot in ipairs(full_slots) do
+            local target = full_cands[order[k]]
+            if target then
+                rime_cands[slot] = target
+            end
         end
     end
 
     local seen = {}
-    for _, cand in ipairs(protected_head) do
-        if not seen[cand.text] then
-            seen[cand.text] = true
-            yield(cand)
-        end
-    end
-
-    if order and #order == #full_cands then
-        for _, pos in ipairs(order) do
-            local cand = full_cands[pos]
-            if cand and not seen[cand.text] then
-                seen[cand.text] = true
-                yield(cand)
-            end
-        end
-    end
-
-    for _, cand in ipairs(full_cands) do
-        if not seen[cand.text] then
-            seen[cand.text] = true
-            yield(cand)
-        end
-    end
-
-    for _, cand in ipairs(tail_cands) do
+    for _, cand in ipairs(rime_cands) do
         if not seen[cand.text] then
             seen[cand.text] = true
             yield(cand)

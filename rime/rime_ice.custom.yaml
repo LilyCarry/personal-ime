@@ -3,9 +3,9 @@ patch:
   "engine/processors/@before 0": lua_processor@*ime_logger
   "engine/processors/@after 0": lua_processor@*recent_proc
   "engine/processors/@after 2": lua_processor@*ai_proc
-  # 挂载双层 AI 重排/兜底滤镜 + 最近 800 字记忆召回滤镜（均位于 uniquifier 去重前）
-  "engine/filters/@after 9": lua_filter@*ai_filter
-  "engine/filters/@before last": lua_filter@*recent_filter
+  # 挂载双层 AI 重排/兜底滤镜 + 最近 800 字记忆召回滤镜（recent_filter 须在 ai_filter 前，均位于 uniquifier 去重前）
+  "engine/filters/@after 9": lua_filter@*recent_filter
+  "engine/filters/@before last": lua_filter@*ai_filter
   # 防止偶发 userdb 调频抢占高频基础单字
   "pin_cand_filter/+":
     - "zai	在 再"

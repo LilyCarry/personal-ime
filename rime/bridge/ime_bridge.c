@@ -22,7 +22,6 @@ extern const char *lua_pushlstring(lua_State *L, const char *s, size_t len);
 extern void lua_pushnil(lua_State *L);
 extern long long lua_tointegerx(lua_State *L, int idx, int *isnum);
 
-static int g_wsa_inited = 0;
 static CRITICAL_SECTION g_lock;
 static LONG g_lock_state = 0; /* 0=uninit, 1=initing, 2=ready */
 
@@ -33,16 +32,12 @@ static int g_port = 0;
 static void ensure_init(void) {
     if (InterlockedCompareExchange(&g_lock_state, 1, 0) == 0) {
         InitializeCriticalSection(&g_lock);
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
         InterlockedExchange(&g_lock_state, 2);
     } else {
         while (InterlockedCompareExchange(&g_lock_state, 2, 2) != 2) {
             Sleep(0);
-        }
-    }
-    if (!g_wsa_inited) {
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
-            g_wsa_inited = 1;
         }
     }
 }
@@ -114,8 +109,10 @@ static size_t roundtrip_line(
     size_t payload_len,
     int timeout_ms,
     char *buf,
-    size_t buf_cap
+    size_t buf_cap,
+    int *out_timed_out
 ) {
+    *out_timed_out = 0;
     DWORD rcv_to = (DWORD)timeout_ms;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
@@ -123,19 +120,41 @@ static size_t roundtrip_line(
     size_t sent = 0;
     while (sent < payload_len) {
         int n = send(s, payload + sent, (int)(payload_len - sent), 0);
-        if (n <= 0) return 0;
+        if (n <= 0) {
+            if (n < 0 && WSAGetLastError() == WSAETIMEDOUT) {
+                *out_timed_out = 1;
+            }
+            return 0;
+        }
         sent += (size_t)n;
     }
-    if (send(s, "\n", 1, 0) != 1) return 0;
+    if (send(s, "\n", 1, 0) != 1) {
+        if (WSAGetLastError() == WSAETIMEDOUT) {
+            *out_timed_out = 1;
+        }
+        return 0;
+    }
 
     size_t total = 0;
+    char *nl = NULL;
     while (total < buf_cap - 1) {
         int n = recv(s, buf + total, (int)(buf_cap - 1 - total), 0);
-        if (n <= 0) return 0;
+        if (n <= 0) {
+            if (n < 0 && WSAGetLastError() == WSAETIMEDOUT) {
+                *out_timed_out = 1;
+            }
+            return 0;
+        }
+        nl = (char *)memchr(buf + total, '\n', (size_t)n);
         total += (size_t)n;
-        if (memchr(buf + total - n, '\n', (size_t)n) != NULL) break;
+        if (nl != NULL) break;
     }
-    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r')) {
+    if (nl == NULL) {
+        /* Line exceeded buffer without newline; caller must close socket to prevent desync */
+        return 0;
+    }
+    total = (size_t)(nl - buf);
+    while (total > 0 && buf[total - 1] == '\r') {
         total--;
     }
     return total;
@@ -164,6 +183,7 @@ static int l_query(lua_State *L) {
     }
 
     for (int attempt = 0; attempt < 2; attempt++) {
+        int was_cached = (g_sock != INVALID_SOCKET);
         if (g_sock == INVALID_SOCKET) {
             g_sock = connect_with_timeout(host, port, 15);
             if (g_sock == INVALID_SOCKET) {
@@ -172,14 +192,14 @@ static int l_query(lua_State *L) {
             memcpy(g_host, host, host_len + 1);
             g_port = port;
         }
-        total = roundtrip_line(g_sock, payload, payload_len, timeout_ms, buf, sizeof(buf));
+        int timed_out = 0;
+        total = roundtrip_line(g_sock, payload, payload_len, timeout_ms, buf, sizeof(buf), &timed_out);
         if (total > 0) {
             break;
         }
-        /* Cached connection dropped or timed out; reset and retry once if first attempt */
         close_cached_socket();
-        if (attempt == 0 && timeout_ms >= 200) {
-            /* Do not double-block long Tier 3 timeouts */
+        /* Only retry once if a stale cached socket disconnected cleanly (not on timeout or fresh connect) */
+        if (!(attempt == 0 && was_cached && !timed_out)) {
             break;
         }
     }

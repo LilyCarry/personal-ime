@@ -285,6 +285,7 @@ def fuse_ranker_scores(
     min_margin: float = 0.45,
     no_ctx_margin: float = 0.90,
     low_conf_threshold: float = -6.5,
+    no_ctx_low_conf_threshold: float = -7.5,
 ) -> FusedRerankResult:
     """Fuse context LM scores with original Rime position priors and conservative gating."""
     n = len(candidates)
@@ -307,8 +308,9 @@ def fuse_ranker_scores(
             order.remove(0)
             order.insert(0, 0)
 
-    best_lm = max(float(s) for s in lm_scores)
-    low_conf = best_lm < low_conf_threshold
+    top1_lm = float(lm_scores[order[0]])
+    conf_thr = low_conf_threshold if has_context else no_ctx_low_conf_threshold
+    low_conf = top1_lm < conf_thr
     return FusedRerankResult(
         order=order,
         cands=[candidates[i] for i in order],

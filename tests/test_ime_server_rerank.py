@@ -12,7 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from model.ime_server import dispatch_request, handle_client
+from model.ime_server import IMEInferenceEngine, dispatch_request, handle_client
 from model.ranker import FusedRerankResult, fuse_ranker_scores
 
 
@@ -133,3 +133,95 @@ def test_handle_client_keepalive_multiple_requests() -> None:
     finally:
         s_client.close()
         t.join(timeout=2.0)
+
+
+def test_fuse_ranker_scores_checks_chosen_top1_and_no_ctx_threshold() -> None:
+    # Candidate 1 (-6.4 - 0.35*ln(2) = -6.6426) leads candidate 0 (-6.8) by +0.1574 < 0.45,
+    # so chosen Top-1 remains candidate 0 (-6.8 < -6.5) -> low_conf must be True.
+    res = fuse_ranker_scores(
+        ["原首选", "弱领先"],
+        [-6.8, -6.4],
+        has_context=True,
+    )
+    assert res.promoted is False
+    assert res.cands[0] == "原首选"
+    assert res.low_conf is True
+
+    # Without context, -7.0 stays above default no_ctx_low_conf_threshold (-7.5)
+    res_no_ctx = fuse_ranker_scores(
+        ["测试", "侧室"],
+        [-7.0, -7.8],
+        has_context=False,
+    )
+    assert res_no_ctx.low_conf is False
+
+
+def test_real_engine_ranker_only_lazy_imports_and_prewarm_return(tmp_path: Path) -> None:
+    eng = IMEInferenceEngine(load_tier3=False, ranker_dir=tmp_path / "missing_ranker")
+    assert "torch" not in sys.modules
+
+    # Empty candidates / missing ranker must accurately report prewarmed=False when model is None
+    res_empty, _, pre_empty = eng.rerank_candidates("我", [], keys="yixa", prewarm=True, fragmented=True)
+    assert res_empty.cands == []
+    assert pre_empty is False
+
+    res_pass, _, pre_pass = eng.rerank_candidates("我", ["一下"], keys="yixa", prewarm=True, fragmented=True)
+    assert res_pass.cands == ["一下"]
+    assert pre_pass is False
+
+    # With a dummy Tier 3 model, missing-ranker fragmented queries report prewarmed=True
+    eng.model = object()
+    eng.prewarm_tier3 = lambda ctx, keys: True  # type: ignore[method-assign]
+    _, _, pre_enabled = eng.rerank_candidates("我", ["一下"], keys="yixa", prewarm=True, fragmented=True)
+    assert pre_enabled is True
+
+    # cache_only tier3 query reads resp_cache without blocking
+    eng.resp_cache[("我", "yixa")] = ["一下", "一些"]
+    resp = dispatch_request(eng, {"mode": "tier3", "ctx": "我", "keys": "yixa", "cache_only": True})
+    assert resp["cands"] == ["一下", "一些"]
+    assert resp["cached"] is True
+
+
+def test_prewarm_tier3_single_slot_latest_wins(tmp_path: Path) -> None:
+    eng = IMEInferenceEngine(load_tier3=False, ranker_dir=tmp_path / "missing_ranker")
+    eng.model = object()
+
+    calls: list[str] = []
+    started_first = threading.Event()
+    release_first = threading.Event()
+    done_latest = threading.Event()
+
+    def _fake_predict(ctx: str, keys: str) -> tuple[list[str], float]:
+        calls.append(keys)
+        if keys == "aaa":
+            started_first.set()
+            assert release_first.wait(timeout=2.0)
+        if keys == "ccc":
+            done_latest.set()
+        return [keys], 1.0
+
+    eng.predict = _fake_predict  # type: ignore[method-assign]
+
+    assert eng.prewarm_tier3("ctx", "aaa") is True
+    assert started_first.wait(timeout=2.0)
+
+    # Queue superseded prefix "bbb" then latest prefix "ccc" while "aaa" is still running
+    assert eng.prewarm_tier3("ctx", "bbb") is True
+    assert eng.prewarm_tier3("ctx", "ccc") is True
+
+    release_first.set()
+    assert done_latest.wait(timeout=2.0)
+    assert calls == ["aaa", "ccc"]
+
+
+def test_handle_client_disconnects_on_oversized_line() -> None:
+    eng = _FakeEngine(scores=[-4.0])
+    s_client, s_server = socket.socketpair()
+    t = threading.Thread(target=handle_client, args=(s_server, eng), daemon=True)
+    t.start()
+    try:
+        s_client.sendall(b"x" * 70000)
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+    finally:
+        s_client.close()

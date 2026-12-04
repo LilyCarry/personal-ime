@@ -20,14 +20,16 @@ personal-ime/
 │   ├── eval_mobile.py                # 29M 模型评估
 │   ├── train_qwen3_lora.py           # Qwen3-0.6B-Base 单字母分词 LoRA 后训练
 │   ├── eval_qwen3_constrained.py     # 拼音 Trie 容错约束 Beam Search 评估
-│   └── ime_server.py                 # 本地 GPU 推理服务（TCP 127.0.0.1:18765）
+│   ├── ranker.py                     # Tier 2 通用上下文 Ranker（msime-8M/25M ONNX 前缀树打分与融合）
+│   └── ime_server.py                 # 本地双层推理服务（TCP 127.0.0.1:18765：Tier 2 同步重排 + Tier 3 后台预热/兜底）
 └── rime/                             # 小狼毫（Rime / Weasel）插件端
     ├── rime_ice.custom.yaml          # 雾凇拼音插件挂载配置
     ├── bridge/
-    │   └── ime_bridge.c              # Lua <-> 本地 TCP 推理服务 C 桥接库
+    │   └── ime_bridge.c              # Lua <-> 本地 TCP 推理服务持久长连接 C 桥接库
     └── lua/
         ├── ime_logger.lua            # 击键/退格/重打/硬件连击采集插件
-        ├── ai_filter.lua             # 本地 AI 候选注入 Filter
+        ├── ai_proc.lua               # 翻页感知处理器（首次翻页刷新触发 Tier 3）
+        ├── ai_filter.lua             # 双层本地 AI Filter（Tier 2 Ranker 重排 + Tier 3 按需/翻页兜底）
         ├── recent_proc.lua           # 短期上下文记忆处理器
         ├── recent_filter.lua         # 短期记忆召回 Filter
         ├── recent_store.lua          # 短期记忆存储与模糊匹配核心
@@ -60,8 +62,10 @@ python -m model.eval_qwen3_constrained
 python -m model.train_mobile_small
 python -m model.eval_mobile
 
-# 4. 启动本地实时推理服务（供小狼毫 ai_filter.lua 调用）
+# 4. 启动本地实时推理服务（供小狼毫 ai_filter.lua 调用：Tier 2 Ranker + Tier 3 兜底）
 python -m model.ime_server
+# 仅启动纯 CPU Tier 2 上下文 Ranker（跳过 Qwen3-0.6B GPU 模型）
+python -m model.ime_server --ranker-only
 ```
 
 ### 编译 Rime C 桥接库（Windows）
@@ -69,3 +73,8 @@ python -m model.ime_server
 ```powershell
 gcc -shared -O2 rime/bridge/ime_bridge.c "C:\Program Files\Rime\weasel-0.17.4\rime.dll" -lws2_32 -o ime_bridge.dll
 ```
+
+## 开源致谢与第三方模型声明
+
+- **Tier 2 通用上下文 Ranker**：集成了水杉输入法（[`metasequoiaime/chinese-ime-lm`](https://github.com/metasequoiaime/chinese-ime-lm)）开源发布的 [`msime/pinyin-ime-keystroke-reranker-8M`](https://huggingface.co/msime/pinyin-ime-keystroke-reranker-8M)（`Apache-2.0`，冻结权重不参与个人数据训练；本地保留 `LICENSE` 与 `NOTICE` 语料署名）。
+- **Rime 底座与词库**：基于 [Rime / Weasel](https://github.com/rime/weasel) 与 [雾凇拼音](https://github.com/iDvel/rime-ice)。

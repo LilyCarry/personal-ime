@@ -1,6 +1,6 @@
 /*
- * 零黑框、亚毫秒级 Windows Rime Lua <-> 本地 AI 推理服务 TCP 桥接库
- * 编译: gcc -shared -O2 ime_bridge.c "C:\Program Files\Rime\weasel-0.17.4\rime.dll" -lws2_32 -o ime_bridge.dll
+ * 零黑框、亚毫秒级 Windows Rime Lua <-> 本地 AI 推理服务 TCP 桥接库（持久长连接复用版）
+ * 编译: gcc -shared -O2 rime/bridge/ime_bridge.c "C:\Program Files\Rime\weasel-0.17.4\rime.dll" -lws2_32 -o ime_bridge.dll
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -8,6 +8,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct lua_State lua_State;
@@ -22,13 +23,34 @@ extern void lua_pushnil(lua_State *L);
 extern long long lua_tointegerx(lua_State *L, int idx, int *isnum);
 
 static int g_wsa_inited = 0;
+static CRITICAL_SECTION g_lock;
+static LONG g_lock_state = 0; /* 0=uninit, 1=initing, 2=ready */
 
-static void ensure_wsa(void) {
+static SOCKET g_sock = INVALID_SOCKET;
+static char g_host[64] = {0};
+static int g_port = 0;
+
+static void ensure_init(void) {
+    if (InterlockedCompareExchange(&g_lock_state, 1, 0) == 0) {
+        InitializeCriticalSection(&g_lock);
+        InterlockedExchange(&g_lock_state, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_lock_state, 2, 2) != 2) {
+            Sleep(0);
+        }
+    }
     if (!g_wsa_inited) {
         WSADATA wsa;
         if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
             g_wsa_inited = 1;
         }
+    }
+}
+
+static void close_cached_socket(void) {
+    if (g_sock != INVALID_SOCKET) {
+        closesocket(g_sock);
+        g_sock = INVALID_SOCKET;
     }
 }
 
@@ -55,14 +77,16 @@ static SOCKET connect_with_timeout(const char *host, int port, int connect_ms) {
             closesocket(s);
             return INVALID_SOCKET;
         }
-        fd_set wfds;
+        fd_set wfds, efds;
         FD_ZERO(&wfds);
+        FD_ZERO(&efds);
         FD_SET(s, &wfds);
+        FD_SET(s, &efds);
         struct timeval tv;
         tv.tv_sec = connect_ms / 1000;
         tv.tv_usec = (connect_ms % 1000) * 1000;
-        int sel = select(0, NULL, &wfds, NULL, &tv);
-        if (sel <= 0) {
+        int sel = select(0, NULL, &wfds, &efds, &tv);
+        if (sel <= 0 || FD_ISSET(s, &efds) || !FD_ISSET(s, &wfds)) {
             closesocket(s);
             return INVALID_SOCKET;
         }
@@ -79,73 +103,98 @@ static SOCKET connect_with_timeout(const char *host, int port, int connect_ms) {
     ioctlsocket(s, FIONBIO, &blocking);
     int nodelay = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+    int keepalive = 1;
+    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&keepalive, sizeof(keepalive));
     return s;
+}
+
+static size_t roundtrip_line(
+    SOCKET s,
+    const char *payload,
+    size_t payload_len,
+    int timeout_ms,
+    char *buf,
+    size_t buf_cap
+) {
+    DWORD rcv_to = (DWORD)timeout_ms;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
+
+    size_t sent = 0;
+    while (sent < payload_len) {
+        int n = send(s, payload + sent, (int)(payload_len - sent), 0);
+        if (n <= 0) return 0;
+        sent += (size_t)n;
+    }
+    if (send(s, "\n", 1, 0) != 1) return 0;
+
+    size_t total = 0;
+    while (total < buf_cap - 1) {
+        int n = recv(s, buf + total, (int)(buf_cap - 1 - total), 0);
+        if (n <= 0) return 0;
+        total += (size_t)n;
+        if (memchr(buf + total - n, '\n', (size_t)n) != NULL) break;
+    }
+    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r')) {
+        total--;
+    }
+    return total;
 }
 
 /* Lua: ime_bridge.query(host, port, json_line, timeout_ms) -> response_line or nil */
 static int l_query(lua_State *L) {
-    ensure_wsa();
+    ensure_init();
     size_t host_len = 0, payload_len = 0;
     const char *host = lua_tolstring(L, 1, &host_len);
     int port = (int)lua_tointegerx(L, 2, NULL);
     const char *payload = lua_tolstring(L, 3, &payload_len);
     int timeout_ms = (int)lua_tointegerx(L, 4, NULL);
-    if (!host || !payload || port <= 0) {
+    if (!host || !payload || port <= 0 || host_len >= sizeof(g_host)) {
         lua_pushnil(L);
         return 1;
     }
     if (timeout_ms <= 0) timeout_ms = 300;
 
-    SOCKET s = connect_with_timeout(host, port, 15);
-    if (s == INVALID_SOCKET) {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    DWORD rcv_to = (DWORD)timeout_ms;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
-
-    /* Send payload + '\n' */
-    size_t sent = 0;
-    while (sent < payload_len) {
-        int n = send(s, payload + sent, (int)(payload_len - sent), 0);
-        if (n <= 0) {
-            closesocket(s);
-            lua_pushnil(L);
-            return 1;
-        }
-        sent += (size_t)n;
-    }
-    if (send(s, "\n", 1, 0) != 1) {
-        closesocket(s);
-        lua_pushnil(L);
-        return 1;
-    }
-
-    char buf[8192];
+    char buf[16384];
     size_t total = 0;
-    while (total < sizeof(buf) - 1) {
-        int n = recv(s, buf + total, (int)(sizeof(buf) - 1 - total), 0);
-        if (n <= 0) break;
-        total += (size_t)n;
-        if (memchr(buf + total - n, '\n', (size_t)n) != NULL) break;
+
+    EnterCriticalSection(&g_lock);
+    if (g_sock != INVALID_SOCKET && (g_port != port || strcmp(g_host, host) != 0)) {
+        close_cached_socket();
     }
-    closesocket(s);
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (g_sock == INVALID_SOCKET) {
+            g_sock = connect_with_timeout(host, port, 15);
+            if (g_sock == INVALID_SOCKET) {
+                break;
+            }
+            memcpy(g_host, host, host_len + 1);
+            g_port = port;
+        }
+        total = roundtrip_line(g_sock, payload, payload_len, timeout_ms, buf, sizeof(buf));
+        if (total > 0) {
+            break;
+        }
+        /* Cached connection dropped or timed out; reset and retry once if first attempt */
+        close_cached_socket();
+        if (attempt == 0 && timeout_ms >= 200) {
+            /* Do not double-block long Tier 3 timeouts */
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_lock);
 
     if (total == 0) {
         lua_pushnil(L);
         return 1;
-    }
-    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r')) {
-        total--;
     }
     lua_pushlstring(L, buf, total);
     return 1;
 }
 
 __declspec(dllexport) int luaopen_ime_bridge(lua_State *L) {
-    ensure_wsa();
+    ensure_init();
     lua_createtable(L, 0, 1);
     lua_pushcclosure(L, l_query, 0);
     lua_setfield(L, -2, "query");

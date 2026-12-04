@@ -13,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import model.ime_server as ime_server
 from model.ime_server import (
     INPUT,
     IMEInferenceEngine,
@@ -316,6 +317,54 @@ def test_notify_weasel_async_refresh_none_mode_and_input_struct_size() -> None:
     assert notify_weasel_async_refresh(1, mode="none") is False
     if sys.platform == "win32":
         assert ctypes.sizeof(INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+
+
+def test_notify_weasel_async_refresh_modes(monkeypatch) -> None:
+    calls: list[tuple[str, int | None]] = []
+
+    monkeypatch.setattr(ime_server.sys, "platform", "win32")
+
+    def fake_post(req_id: int) -> bool:
+        calls.append(("weasel_msg", req_id))
+        return req_id == 7
+
+    def fake_select() -> bool:
+        calls.append(("select", None))
+        return True
+
+    def fake_f24() -> bool:
+        calls.append(("f24", None))
+        return True
+
+    monkeypatch.setattr(ime_server, "_post_weasel_panel_message", fake_post)
+    monkeypatch.setattr(ime_server, "_send_select_keystroke", fake_select)
+    monkeypatch.setattr(ime_server, "_send_f24_keystroke", fake_f24)
+
+    assert notify_weasel_async_refresh(7, mode="none") is False
+    assert calls == []
+
+    assert notify_weasel_async_refresh(7, mode="select") is True
+    assert calls == [("select", None)]
+    calls.clear()
+
+    assert notify_weasel_async_refresh(7, mode="weasel_msg") is True
+    assert notify_weasel_async_refresh(8, mode="weasel_msg") is False
+    assert calls == [("weasel_msg", 7), ("weasel_msg", 8)]
+    calls.clear()
+
+    # auto succeeds on weasel_msg without touching SendInput
+    assert notify_weasel_async_refresh(7, mode="auto") is True
+    assert calls == [("weasel_msg", 7)]
+    calls.clear()
+
+    # auto falls back to VK_SELECT when no visible WeaselPanel window responds
+    assert notify_weasel_async_refresh(8, mode="auto") is True
+    assert calls == [("weasel_msg", 8), ("select", None)]
+    calls.clear()
+
+    assert notify_weasel_async_refresh(9, mode="f24") is True
+    assert calls == [("f24", None)]
+    assert "torch" not in sys.modules
 
 
 def test_mobile_engine_predict_routing_caching_and_dedup(tmp_path: Path) -> None:

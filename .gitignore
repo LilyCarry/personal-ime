@@ -13,6 +13,7 @@ checkpoints/
 *.bin
 *.safetensors
 *.onnx
+*.ort
 *.gguf
 
 # Datasets & personal logs

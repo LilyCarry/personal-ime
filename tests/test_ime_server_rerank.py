@@ -316,3 +316,78 @@ def test_notify_weasel_async_refresh_none_mode_and_input_struct_size() -> None:
     assert notify_weasel_async_refresh(1, mode="none") is False
     if sys.platform == "win32":
         assert ctypes.sizeof(INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+
+
+def test_mobile_engine_predict_routing_caching_and_dedup(tmp_path: Path) -> None:
+    class _FakeMobileEngine:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.lock = threading.Lock()
+
+        def predict(self, ctx_trim: str, keys: str) -> tuple[list[str], float]:
+            with self.lock:
+                self.calls.append((ctx_trim, keys))
+            if keys == "dedup":
+                self.started.set()
+                assert self.release.wait(timeout=2.0)
+                return ["并发", "并法"], 14.5
+            return ["我们一起吃饭", "我们去吃饭"], 18.2
+
+    # Missing mobile_29m checkpoint gracefully skips Tier 3 without importing torch
+    eng_missing = IMEInferenceEngine(
+        load_tier3=True,
+        tier3_backend="mobile29m",
+        mobile_dir=tmp_path / "missing_mobile",
+        ranker_dir=tmp_path / "missing_ranker",
+    )
+    assert eng_missing.tier3_backend == "mobile29m"
+    assert eng_missing.mobile_engine is None
+    assert eng_missing.predict("你好", "wmxqcf") == ([], 0.0)
+    assert "torch" not in sys.modules
+
+    eng = IMEInferenceEngine(
+        load_tier3=False,
+        ranker_dir=tmp_path / "missing_ranker",
+    )
+    fake_mobile = _FakeMobileEngine()
+    eng.mobile_engine = fake_mobile
+    eng.model = fake_mobile
+
+    long_ctx = "0123456789abcdefghijklmnopqrstuvwxyz"
+    cands1, ms1 = eng.predict(long_ctx, " WMXQCF ")
+    assert cands1 == ["我们一起吃饭", "我们去吃饭"]
+    assert ms1 == 18.2
+    assert fake_mobile.calls == [(long_ctx[-28:], "wmxqcf")]
+
+    # Second call hits resp_cache without re-invoking mobile_engine
+    cands2, ms2 = eng.predict(long_ctx, "wmxqcf")
+    assert cands2 == ["我们一起吃饭", "我们去吃饭"]
+    assert ms2 == 0.1
+    assert len(fake_mobile.calls) == 1
+
+    # Concurrent identical requests deduplicate via inflight Event
+    results: list[tuple[list[str], float]] = []
+    res_lock = threading.Lock()
+
+    def _worker() -> None:
+        res = eng.predict("测试上下文", "dedup")
+        with res_lock:
+            results.append(res)
+
+    t1 = threading.Thread(target=_worker)
+    t2 = threading.Thread(target=_worker)
+    t1.start()
+    assert fake_mobile.started.wait(timeout=2.0)
+    t2.start()
+    # Give t2 a moment to register on wait_event before releasing
+    threading.Event().wait(timeout=0.05)
+    fake_mobile.release.set()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+
+    assert len(results) == 2
+    assert all(c == ["并发", "并法"] for c, _ in results)
+    assert fake_mobile.calls.count(("测试上下文", "dedup")) == 1
+    assert "torch" not in sys.modules

@@ -1,0 +1,137 @@
+diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
+index 7c1e850..491d4fd 100644
+--- a/WeaselTSF/CandidateList.cpp
++++ b/WeaselTSF/CandidateList.cpp
+@@ -303,6 +303,8 @@ void CCandidateList::StartUI() {
+                               bool* const next, bool* const scroll_next) {
+       _tsf->HandleUICallback(sel, hov, next, scroll_next);
+     });
++  if (!_ui->asyncRefreshCallback())
++    _ui->SetAsyncRefreshCallback([this]() { _tsf->HandleAsyncRefresh(); });
+   pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
+   // pUIElementMgr->UpdateUIElement(uiid);
+   if (_pbShow) {
+@@ -440,3 +442,11 @@ void WeaselTSF::HandleUICallback(size_t* const sel,
+   else if (next || scroll_next)
+     _HandleMousePageEvent(next, scroll_next);
+ }
++
++void WeaselTSF::HandleAsyncRefresh() {
++  if (!_IsComposing() || !_pEditSessionContext) {
++    return;
++  }
++  m_client.ProcessKeyEvent(weasel::KeyEvent(ibus::F24, 0));
++  _UpdateComposition(_pEditSessionContext);
++}
+diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
+index 696d3cc..293fb86 100644
+--- a/WeaselTSF/WeaselTSF.h
++++ b/WeaselTSF/WeaselTSF.h
+@@ -151,6 +151,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+                         size_t* const hov,
+                         bool* const next,
+                         bool* const scroll_next);
++  void HandleAsyncRefresh();
+ 
+  private:
+   /* ui callback functions private */
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+index 18964a0..fca7839 100644
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -64,6 +64,8 @@ WeaselPanel::WeaselPanel(weasel::UI& ui)
+       hide_candidates(false),
+       pDWR(ui.pdwr()),
+       _UICallback(ui.uiCallback()),
++      _AsyncRefreshCallback(ui.asyncRefreshCallback()),
++      m_asyncRefreshMsg(::RegisterWindowMessageW(L"WeaselAsyncRefresh")),
+       _m_gdiplusToken(0) {
+   m_iconDisabled.LoadIconW(IDI_RELOAD, STATUS_ICON_SIZE, STATUS_ICON_SIZE,
+                            LR_DEFAULTCOLOR);
+@@ -1117,6 +1119,20 @@ LRESULT WeaselPanel::OnDpiChanged(UINT uMsg,
+   return LRESULT();
+ }
+ 
++LRESULT WeaselPanel::OnAsyncRefresh(UINT uMsg,
++                                    WPARAM wParam,
++                                    LPARAM lParam,
++                                    BOOL& bHandled) {
++  if (!m_asyncRefreshMsg) {
++    bHandled = FALSE;
++    return 0;
++  }
++  if (_AsyncRefreshCallback) {
++    _AsyncRefreshCallback();
++  }
++  return 0;
++}
++
+ void WeaselPanel::MoveTo(RECT const& rc) {
+   if (!m_layout)
+     return;  // avoid handling nullptr in _RepositionWindow
+diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
+index 478e798..cc4d544 100644
+--- a/WeaselUI/WeaselPanel.h
++++ b/WeaselUI/WeaselPanel.h
+@@ -25,6 +25,8 @@ class WeaselPanel
+     : public CWindowImpl<WeaselPanel, CWindow, CWeaselPanelTraits>,
+       CDoubleBufferImpl<WeaselPanel> {
+  public:
++  DECLARE_WND_CLASS(L"WeaselPanel")
++
+   BEGIN_MSG_MAP(WeaselPanel)
+   MESSAGE_HANDLER(WM_CREATE, OnCreate)
+   MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+@@ -35,6 +37,7 @@ class WeaselPanel
+   MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
+   MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
+   MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
++  MESSAGE_HANDLER(m_asyncRefreshMsg, OnAsyncRefresh)
+   CHAIN_MSG_MAP(CDoubleBufferImpl<WeaselPanel>)
+   END_MSG_MAP()
+ 
+@@ -56,6 +59,10 @@ class WeaselPanel
+   LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+   LRESULT OnMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+   LRESULT OnMouseLeave(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
++  LRESULT OnAsyncRefresh(UINT uMsg,
++                         WPARAM wParam,
++                         LPARAM lParam,
++                         BOOL& bHandled);
+ 
+   WeaselPanel(weasel::UI& ui);
+   ~WeaselPanel();
+@@ -141,6 +148,8 @@ class WeaselPanel
+   PDWR pDWR;
+   std::function<void(size_t* const, size_t* const, bool* const, bool* const)>&
+       _UICallback;
++  std::function<void()>& _AsyncRefreshCallback;
++  UINT m_asyncRefreshMsg;
+   float bar_scale_ = 1.0;
+   float dpiScaleLayout = 1.0f;
+   int m_hoverIndex = -1;
+diff --git a/include/WeaselUI.h b/include/WeaselUI.h
+index da17956..45f6cc3 100644
+--- a/include/WeaselUI.h
++++ b/include/WeaselUI.h
+@@ -77,6 +77,12 @@ class UI {
+           func) {
+     _UICallback = func;
+   }
++  std::function<void()>& asyncRefreshCallback() {
++    return _AsyncRefreshCallback;
++  }
++  void SetAsyncRefreshCallback(std::function<void()> const& func) {
++    _AsyncRefreshCallback = func;
++  }
+ 
+  private:
+   UIImpl* pimpl_;
+@@ -89,6 +95,7 @@ class UI {
+   UIStyle ostyle_;
+   std::function<void(size_t* const, size_t* const, bool* const, bool* const)>
+       _UICallback;
++  std::function<void()> _AsyncRefreshCallback;
+ };
+ 
+ class DirectWriteResources {

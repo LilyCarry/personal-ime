@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import socket
 import sys
@@ -12,7 +13,13 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from model.ime_server import IMEInferenceEngine, dispatch_request, handle_client
+from model.ime_server import (
+    INPUT,
+    IMEInferenceEngine,
+    dispatch_request,
+    handle_client,
+    notify_weasel_async_refresh,
+)
 from model.ranker import FusedRerankResult, fuse_ranker_scores
 
 
@@ -225,3 +232,87 @@ def test_handle_client_disconnects_on_oversized_line() -> None:
         assert not t.is_alive()
     finally:
         s_client.close()
+
+
+def test_async_rerank_fires_callback_only_for_latest_req_id(tmp_path: Path) -> None:
+    events: list[tuple[int, str, str, list[str]]] = []
+    done_latest = threading.Event()
+    started_first = threading.Event()
+    release_first = threading.Event()
+    calls: list[str] = []
+
+    def _on_ready(req_id: int, ctx: str, keys: str, cands: list[str]) -> None:
+        events.append((req_id, ctx, keys, cands))
+        if req_id == 3:
+            done_latest.set()
+
+    eng = IMEInferenceEngine(
+        load_tier3=False,
+        ranker_dir=tmp_path / "missing_ranker",
+        notify_mode="none",
+        on_async_ready=_on_ready,
+    )
+    eng.model = object()
+
+    def _fake_predict(ctx: str, keys: str) -> tuple[list[str], float]:
+        calls.append(keys)
+        if keys == "aaa":
+            started_first.set()
+            assert release_first.wait(timeout=2.0)
+        return [f"cand_{keys}"], 1.0
+
+    eng.predict = _fake_predict  # type: ignore[method-assign]
+
+    r1 = dispatch_request(
+        eng, {"mode": "rerank", "ctx": "ctx", "keys": "aaa", "cands": ["a"], "fragmented": True}
+    )
+    assert r1["req_id"] == 1
+    assert r1["pending"] is True
+    assert r1["tier3_ready"] is False
+    assert started_first.wait(timeout=2.0)
+
+    r2 = dispatch_request(
+        eng, {"mode": "rerank", "ctx": "ctx", "keys": "bbb", "cands": ["b"], "fragmented": True}
+    )
+    r3 = dispatch_request(
+        eng, {"mode": "rerank", "ctx": "ctx", "keys": "ccc", "cands": ["c"], "fragmented": True}
+    )
+    assert r2["req_id"] == 2
+    assert r3["req_id"] == 3
+
+    release_first.set()
+    assert done_latest.wait(timeout=2.0)
+    assert calls == ["aaa", "ccc"]
+    assert events == [(3, "ctx", "ccc", ["cand_ccc"])]
+
+
+def test_async_rerank_inline_tier3_ready_on_cache_hit(tmp_path: Path) -> None:
+    eng = IMEInferenceEngine(
+        load_tier3=False,
+        ranker_dir=tmp_path / "missing_ranker",
+        notify_mode="none",
+    )
+    eng.model = object()
+    eng.resp_cache[("我", "yixa")] = ["一下", "一些"]
+
+    resp = dispatch_request(
+        eng,
+        {
+            "mode": "rerank",
+            "ctx": "我",
+            "keys": "yixa",
+            "cands": ["以先"],
+            "fragmented": True,
+        },
+    )
+    assert resp["pending"] is False
+    assert resp["tier3_ready"] is True
+    assert resp["tier3_cands"] == ["一下", "一些"]
+    assert resp["req_id"] >= 1
+    assert resp["prewarmed"] is True
+
+
+def test_notify_weasel_async_refresh_none_mode_and_input_struct_size() -> None:
+    assert notify_weasel_async_refresh(1, mode="none") is False
+    if sys.platform == "win32":
+        assert ctypes.sizeof(INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)

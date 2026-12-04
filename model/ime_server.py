@@ -33,6 +33,7 @@ PORT = 18765
 MAX_LINE_BYTES = 65536
 
 _INPUT_KEYBOARD = 1
+_VK_SELECT = 0x29
 _VK_F24 = 0x87
 _KEYEVENTF_KEYUP = 0x0002
 
@@ -94,12 +95,15 @@ _WIN_INPUT = INPUT
 
 
 def _post_weasel_panel_message(req_id: int) -> bool:
-    """Post registered WeaselAsyncRefresh message directly to visible WeaselPanel."""
+    """Post registered WeaselAsyncRefresh message to all visible WeaselPanel windows."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
+    wnd_enum_proc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
     user32.RegisterWindowMessageW.argtypes = [ctypes.c_wchar_p]
     user32.RegisterWindowMessageW.restype = ctypes.c_uint
-    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.EnumWindows.argtypes = [wnd_enum_proc, ctypes.c_ssize_t]
+    user32.EnumWindows.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
     user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
     user32.IsWindowVisible.restype = ctypes.c_int
     user32.PostMessageW.argtypes = [
@@ -113,26 +117,48 @@ def _post_weasel_panel_message(req_id: int) -> bool:
     msg_id = user32.RegisterWindowMessageW("WeaselAsyncRefresh")
     if not msg_id:
         return False
-    hwnd = user32.FindWindowW("WeaselPanel", None)
-    if hwnd and user32.IsWindowVisible(hwnd):
-        return bool(user32.PostMessageW(hwnd, msg_id, ctypes.c_size_t(req_id), 0))
-    return False
+
+    posted = 0
+    class_buf = ctypes.create_unicode_buffer(128)
+
+    @wnd_enum_proc
+    def _enum_cb(hwnd: int, _lparam: int) -> int:
+        nonlocal posted
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetClassNameW(hwnd, class_buf, len(class_buf))
+            if n > 0 and class_buf.value == "WeaselPanel":
+                if user32.PostMessageW(hwnd, msg_id, ctypes.c_size_t(req_id), 0):
+                    posted += 1
+        return 1
+
+    user32.EnumWindows(_enum_cb, 0)
+    return posted > 0
 
 
-def _send_f24_keystroke() -> bool:
-    """Inject VK_F24 key down + key up via Win32 SendInput."""
+def _send_virtual_key(vk: int) -> bool:
+    """Inject virtual key down + key up via Win32 SendInput."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = ctypes.c_uint
 
     inputs = (INPUT * 2)()
     inputs[0].type = _INPUT_KEYBOARD
-    inputs[0].ki.wVk = _VK_F24
+    inputs[0].ki.wVk = vk
     inputs[1].type = _INPUT_KEYBOARD
-    inputs[1].ki.wVk = _VK_F24
+    inputs[1].ki.wVk = vk
     inputs[1].ki.dwFlags = _KEYEVENTF_KEYUP
     sent = user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
     return sent == 2
+
+
+def _send_f24_keystroke() -> bool:
+    """Inject VK_F24 key down + key up via Win32 SendInput."""
+    return _send_virtual_key(_VK_F24)
+
+
+def _send_select_keystroke() -> bool:
+    """Inject VK_SELECT key down + key up via Win32 SendInput."""
+    return _send_virtual_key(_VK_SELECT)
 
 
 def notify_weasel_async_refresh(req_id: int, mode: str = "auto") -> bool:
@@ -142,12 +168,14 @@ def notify_weasel_async_refresh(req_id: int, mode: str = "auto") -> bool:
     try:
         if mode == "weasel_msg":
             return _post_weasel_panel_message(req_id)
+        if mode == "select":
+            return _send_select_keystroke()
         if mode == "f24":
             return _send_f24_keystroke()
         if mode == "auto":
             if _post_weasel_panel_message(req_id):
                 return True
-            return _send_f24_keystroke()
+            return _send_select_keystroke()
     except Exception:
         return False
     return False
@@ -379,7 +407,11 @@ class IMEInferenceEngine:
                 except Exception:
                     pass
             elif notify_mode != "none":
-                notify_weasel_async_refresh(req_id, mode=notify_mode)
+                ok = notify_weasel_async_refresh(req_id, mode=notify_mode)
+                print(
+                    f"[async] req={req_id} keys={keys_clean} top1={cands[0]!r} notify={notify_mode} ok={ok}",
+                    flush=True,
+                )
 
     def _schedule_prewarm(self, ctx: str, keys: str) -> tuple[bool, AsyncTier3State]:
         """Schedule background Tier 3 prediction using a single latest-wins slot."""
@@ -745,7 +777,7 @@ def main():
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument(
         "--notify-mode",
-        choices=["auto", "weasel_msg", "f24", "none"],
+        choices=["auto", "weasel_msg", "select", "f24", "none"],
         default="auto",
         help="How to wake Weasel UI when async Tier 3 predictions complete",
     )

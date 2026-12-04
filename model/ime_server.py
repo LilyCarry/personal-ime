@@ -7,14 +7,17 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import itertools
 import json
 import socket
+import sys
 import threading
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from model.ranker import FusedRerankResult, KeystrokeRanker, fuse_ranker_scores
 
@@ -27,6 +30,126 @@ DICT_PATH = Path(r"C:\Users\xu762\AppData\Roaming\Rime\cn_dicts\8105.dict.yaml")
 HOST = "127.0.0.1"
 PORT = 18765
 MAX_LINE_BYTES = 65536
+
+_INPUT_KEYBOARD = 1
+_VK_F24 = 0x87
+_KEYEVENTF_KEYUP = 0x0002
+
+
+@dataclass(frozen=True)
+class AsyncTier3State:
+    pending: bool
+    ready: bool
+    cands: list[str]
+    req_id: int
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_input",)
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("_input", _INPUT_UNION),
+    ]
+
+
+_WIN_INPUT = INPUT
+
+
+def _post_weasel_panel_message(req_id: int) -> bool:
+    """Post registered WeaselAsyncRefresh message directly to visible WeaselPanel."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.RegisterWindowMessageW.argtypes = [ctypes.c_wchar_p]
+    user32.RegisterWindowMessageW.restype = ctypes.c_uint
+    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user32.IsWindowVisible.restype = ctypes.c_int
+    user32.PostMessageW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+    ]
+    user32.PostMessageW.restype = ctypes.c_int
+
+    msg_id = user32.RegisterWindowMessageW("WeaselAsyncRefresh")
+    if not msg_id:
+        return False
+    hwnd = user32.FindWindowW("WeaselPanel", None)
+    if hwnd and user32.IsWindowVisible(hwnd):
+        return bool(user32.PostMessageW(hwnd, msg_id, ctypes.c_size_t(req_id), 0))
+    return False
+
+
+def _send_f24_keystroke() -> bool:
+    """Inject VK_F24 key down + key up via Win32 SendInput."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint
+
+    inputs = (INPUT * 2)()
+    inputs[0].type = _INPUT_KEYBOARD
+    inputs[0].ki.wVk = _VK_F24
+    inputs[1].type = _INPUT_KEYBOARD
+    inputs[1].ki.wVk = _VK_F24
+    inputs[1].ki.dwFlags = _KEYEVENTF_KEYUP
+    sent = user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
+    return sent == 2
+
+
+def notify_weasel_async_refresh(req_id: int, mode: str = "auto") -> bool:
+    """Notify Weasel UI of ready async Tier 3 candidates without affecting user input."""
+    if mode == "none" or sys.platform != "win32":
+        return False
+    try:
+        if mode == "weasel_msg":
+            return _post_weasel_panel_message(req_id)
+        if mode == "f24":
+            return _send_f24_keystroke()
+        if mode == "auto":
+            if _post_weasel_panel_message(req_id):
+                return True
+            return _send_f24_keystroke()
+    except Exception:
+        return False
+    return False
 
 QWERTY_NEIGHBORS = {
     'q': 'wa', 'w': 'qase', 'e': 'wsdr', 'r': 'edft', 't': 'rfgy',
@@ -134,7 +257,13 @@ def build_typo_variants(syllables):
 
 
 class IMEInferenceEngine:
-    def __init__(self, load_tier3: bool = True, ranker_dir: Path = RANKER_DIR):
+    def __init__(
+        self,
+        load_tier3: bool = True,
+        ranker_dir: Path = RANKER_DIR,
+        notify_mode: str = "none",
+        on_async_ready: Callable[[int, str, str, list[str]], None] | None = None,
+    ):
         t0 = time.perf_counter()
         self.ranker_lock = threading.Lock()
         self.gpu_lock = threading.Lock()
@@ -142,8 +271,12 @@ class IMEInferenceEngine:
         self.resp_cache: dict[tuple[str, str], list[str]] = {}
         self.inflight: dict[tuple[str, str], threading.Event] = {}
         self._prewarm_cond = threading.Condition(self.cache_lock)
-        self._pending_prewarm: tuple[str, str] | None = None
+        self._pending_prewarm: tuple[str, str, int] | None = None
         self._prewarm_worker: threading.Thread | None = None
+        self._req_seq = 0
+        self._latest_req_id = 0
+        self._notify_mode = notify_mode
+        self._on_async_ready = on_async_ready
 
         self.ranker: KeystrokeRanker | None = None
         if (ranker_dir / "lm_step.ort").exists():
@@ -198,33 +331,71 @@ class IMEInferenceEngine:
             with self._prewarm_cond:
                 while self._pending_prewarm is None:
                     self._prewarm_cond.wait()
-                ck = self._pending_prewarm
+                ctx_trim, keys_clean, req_id = self._pending_prewarm
                 self._pending_prewarm = None
             try:
-                self.predict(ck[0], ck[1])
+                cands, _ = self.predict(ctx_trim, keys_clean)
             except Exception:
-                pass
+                continue
+            if not cands:
+                continue
+            with self.cache_lock:
+                if req_id != self._latest_req_id:
+                    continue
+                cb = self._on_async_ready
+                notify_mode = self._notify_mode
+            if cb is not None:
+                try:
+                    cb(req_id, ctx_trim, keys_clean, list(cands))
+                except Exception:
+                    pass
+            elif notify_mode != "none":
+                notify_weasel_async_refresh(req_id, mode=notify_mode)
 
-    def prewarm_tier3(self, ctx: str, keys: str) -> bool:
+    def _schedule_prewarm(self, ctx: str, keys: str) -> tuple[bool, AsyncTier3State]:
         """Schedule background Tier 3 prediction using a single latest-wins slot."""
         if self.model is None:
-            return False
+            return False, AsyncTier3State(pending=False, ready=False, cands=[], req_id=0)
         keys_clean = keys.lower().strip()
         if not keys_clean or not keys_clean.isalpha() or not (3 <= len(keys_clean) <= 36):
-            return False
+            return False, AsyncTier3State(pending=False, ready=False, cands=[], req_id=0)
         ctx_trim = ctx[-28:] if ctx else ""
         ck = (ctx_trim, keys_clean)
         with self._prewarm_cond:
+            self._req_seq += 1
+            req_id = self._req_seq
+            self._latest_req_id = req_id
             if ck in self.resp_cache:
-                return bool(self.resp_cache[ck])
+                cached = list(self.resp_cache[ck])
+                return bool(cached), AsyncTier3State(
+                    pending=False,
+                    ready=bool(cached),
+                    cands=cached,
+                    req_id=req_id,
+                )
             if ck in self.inflight:
-                return True
-            self._pending_prewarm = ck
+                return True, AsyncTier3State(
+                    pending=True,
+                    ready=False,
+                    cands=[],
+                    req_id=req_id,
+                )
+            self._pending_prewarm = (ctx_trim, keys_clean, req_id)
             if self._prewarm_worker is None or not self._prewarm_worker.is_alive():
                 self._prewarm_worker = threading.Thread(target=self._prewarm_loop, daemon=True)
                 self._prewarm_worker.start()
             self._prewarm_cond.notify()
-        return True
+            return True, AsyncTier3State(
+                pending=True,
+                ready=False,
+                cands=[],
+                req_id=req_id,
+            )
+
+    def prewarm_tier3(self, ctx: str, keys: str) -> bool:
+        """Schedule background Tier 3 prediction using a single latest-wins slot."""
+        prewarmed, _ = self._schedule_prewarm(ctx, keys)
+        return prewarmed
 
     def get_cached_tier3(self, ctx: str, keys: str) -> list[str]:
         """Return already-cached Tier 3 candidates without blocking on GPU inference."""
@@ -235,6 +406,55 @@ class IMEInferenceEngine:
         with self.cache_lock:
             return list(self.resp_cache.get((ctx_trim, keys_clean), ()))
 
+    def _trigger_prewarm(self, ctx: str, keys: str) -> tuple[bool, AsyncTier3State]:
+        if "prewarm_tier3" in self.__dict__:
+            prewarmed = bool(self.prewarm_tier3(ctx, keys))
+            return prewarmed, AsyncTier3State(
+                pending=prewarmed,
+                ready=False,
+                cands=[],
+                req_id=self._latest_req_id,
+            )
+        return self._schedule_prewarm(ctx, keys)
+
+    def rerank_with_async(
+        self,
+        ctx: str,
+        candidates: list[str],
+        keys: str = "",
+        prewarm: bool = True,
+        fragmented: bool = False,
+    ) -> tuple[FusedRerankResult, float, bool, AsyncTier3State]:
+        """Run Tier 2 context reranking and return async Tier 3 prewarm state."""
+        t_s = time.perf_counter()
+        if not candidates:
+            fused = FusedRerankResult(order=[], cands=[], scores=[], promoted=False, low_conf=True)
+            ms = 0.0
+            should_prewarm = prewarm and fragmented and bool(keys)
+        elif self.ranker is None:
+            fused = FusedRerankResult(
+                order=list(range(len(candidates))),
+                cands=list(candidates),
+                scores=[0.0] * len(candidates),
+                promoted=False,
+                low_conf=fragmented,
+            )
+            ms = (time.perf_counter() - t_s) * 1000
+            should_prewarm = prewarm and fragmented and bool(keys)
+        else:
+            with self.ranker_lock:
+                lm_scores = self.ranker.score_candidates(ctx, candidates)
+            fused = fuse_ranker_scores(candidates, lm_scores, has_context=bool(ctx.strip()))
+            ms = (time.perf_counter() - t_s) * 1000
+            should_prewarm = prewarm and bool(keys) and (fused.low_conf or fragmented)
+
+        if should_prewarm:
+            prewarmed, async_state = self._trigger_prewarm(ctx, keys)
+        else:
+            prewarmed = False
+            async_state = AsyncTier3State(pending=False, ready=False, cands=[], req_id=0)
+        return fused, ms, prewarmed, async_state
+
     def rerank_candidates(
         self,
         ctx: str,
@@ -244,31 +464,9 @@ class IMEInferenceEngine:
         fragmented: bool = False,
     ) -> tuple[FusedRerankResult, float, bool]:
         """Run Tier 2 context reranking without blocking on Tier 3 GPU inference."""
-        t_s = time.perf_counter()
-        if not candidates:
-            empty = FusedRerankResult(order=[], cands=[], scores=[], promoted=False, low_conf=True)
-            prewarmed = self.prewarm_tier3(ctx, keys) if (prewarm and fragmented and keys) else False
-            return empty, 0.0, prewarmed
-
-        if self.ranker is None:
-            passthrough = FusedRerankResult(
-                order=list(range(len(candidates))),
-                cands=list(candidates),
-                scores=[0.0] * len(candidates),
-                promoted=False,
-                low_conf=fragmented,
-            )
-            prewarmed = self.prewarm_tier3(ctx, keys) if (prewarm and fragmented and keys) else False
-            return passthrough, (time.perf_counter() - t_s) * 1000, prewarmed
-
-        with self.ranker_lock:
-            lm_scores = self.ranker.score_candidates(ctx, candidates)
-        fused = fuse_ranker_scores(candidates, lm_scores, has_context=bool(ctx.strip()))
-        ms = (time.perf_counter() - t_s) * 1000
-
-        prewarmed = False
-        if prewarm and keys and (fused.low_conf or fragmented):
-            prewarmed = self.prewarm_tier3(ctx, keys)
+        fused, ms, prewarmed, _ = self.rerank_with_async(
+            ctx, candidates, keys=keys, prewarm=prewarm, fragmented=fragmented
+        )
         return fused, ms, prewarmed
 
     def _match_at(self, keys: str, pos: int, memo: dict):
@@ -432,15 +630,25 @@ def dispatch_request(engine: Any, req: dict[str, Any]) -> dict[str, Any]:
         keys = str(req.get("keys", ""))
         prewarm = bool(req.get("prewarm", True))
         fragmented = bool(req.get("fragmented", False))
-        fused, ms, prewarmed = engine.rerank_candidates(
-            ctx, cands, keys=keys, prewarm=prewarm, fragmented=fragmented
-        )
+        if hasattr(engine, "rerank_with_async"):
+            fused, ms, prewarmed, async_state = engine.rerank_with_async(
+                ctx, cands, keys=keys, prewarm=prewarm, fragmented=fragmented
+            )
+        else:
+            fused, ms, prewarmed = engine.rerank_candidates(
+                ctx, cands, keys=keys, prewarm=prewarm, fragmented=fragmented
+            )
+            async_state = AsyncTier3State(pending=prewarmed, ready=False, cands=[], req_id=0)
         return {
             "order": fused.order,
             "cands": fused.cands,
             "promoted": fused.promoted,
             "low_conf": fused.low_conf,
             "prewarmed": prewarmed,
+            "pending": async_state.pending,
+            "tier3_ready": async_state.ready,
+            "tier3_cands": async_state.cands,
+            "req_id": async_state.req_id,
             "ms": round(ms, 2),
         }
 
@@ -485,9 +693,15 @@ def main():
     parser.add_argument("--ranker-only", action="store_true", help="Only load CPU Tier 2 Ranker (skip Qwen3-0.6B)")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument(
+        "--notify-mode",
+        choices=["auto", "weasel_msg", "f24", "none"],
+        default="auto",
+        help="How to wake Weasel UI when async Tier 3 predictions complete",
+    )
     args = parser.parse_args()
 
-    engine = IMEInferenceEngine(load_tier3=not args.ranker_only)
+    engine = IMEInferenceEngine(load_tier3=not args.ranker_only, notify_mode=args.notify_mode)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((args.host, args.port))

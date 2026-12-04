@@ -30,10 +30,10 @@ local function json_str_array(arr)
     return "[" .. table.concat(parts, ",") .. "]"
 end
 
--- 从 {"cands":["一下","一些"]} 解析字符串数组
-local function parse_cands(json_str)
+-- 从 {"<key>":["一下","一些"]} 解析字符串数组
+local function parse_str_array(json_str, key)
     if not json_str or #json_str == 0 then return {} end
-    local arr_body = json_str:match('"cands"%s*:%s*%[(.-)%]')
+    local arr_body = json_str:match('"' .. key .. '"%s*:%s*%[(.-)%]')
     if not arr_body or #arr_body == 0 then return {} end
     local res = {}
     for item in arr_body:gmatch('"(.-)"') do
@@ -43,6 +43,10 @@ local function parse_cands(json_str)
         end
     end
     return res
+end
+
+local function parse_cands(json_str)
+    return parse_str_array(json_str, "cands")
 end
 
 -- 从 {"order":[0,2,1]} 解析 1-based 索引数组
@@ -92,6 +96,9 @@ function M.init(env)
     env.rank_cache_key = nil
     env.rank_cache_order = nil
     env.rank_cache_prewarmed = false
+    env.rank_cache_pending = false
+    env.rank_cache_tier3_ready = false
+    env.rank_cache_tier3_cands = {}
 
     env.ai_commit_notifier = env.engine.context.commit_notifier:connect(function(ctx)
         pcall(function()
@@ -111,25 +118,40 @@ function M.init(env)
             env.tier3_cache_key = nil
             env.rank_cache_key = nil
             env.rank_cache_prewarmed = false
+            env.rank_cache_pending = false
+            env.rank_cache_tier3_ready = false
+            env.rank_cache_tier3_cands = {}
             ctx:set_property("ai_paged_input", "")
             ctx:set_property("ai_prewarm_input", "")
+            ctx:set_property("ai_pending_input", "")
+            ctx:set_property("ai_async_ready", "")
         end)
     end)
 end
 
-local function query_tier3(env, prev_ctx, clean_keys)
+local function query_tier3(env, prev_ctx, clean_keys, cache_only, timeout_ms)
     local ck = prev_ctx .. "\t" .. clean_keys
-    if env.tier3_cache_key == ck then
+    if env.tier3_cache_key == ck and (not cache_only or #env.tier3_cache_cands > 0) then
         return env.tier3_cache_cands
     end
     local ai_cands = {}
-    local payload = string.format('{"mode":"tier3","ctx":"%s","keys":"%s"}', json_escape(prev_ctx), clean_keys)
-    local ok, resp = pcall(bridge.query, "127.0.0.1", 18765, payload, 700)
+    local payload
+    local timeout
+    if cache_only then
+        payload = string.format('{"mode":"tier3","ctx":"%s","keys":"%s","cache_only":true}', json_escape(prev_ctx), clean_keys)
+        timeout = timeout_ms or 20
+    else
+        payload = string.format('{"mode":"tier3","ctx":"%s","keys":"%s"}', json_escape(prev_ctx), clean_keys)
+        timeout = timeout_ms or 700
+    end
+    local ok, resp = pcall(bridge.query, "127.0.0.1", 18765, payload, timeout)
     if ok and resp then
         ai_cands = parse_cands(resp)
     end
-    env.tier3_cache_key = ck
-    env.tier3_cache_cands = ai_cands
+    if not cache_only or #ai_cands > 0 then
+        env.tier3_cache_key = ck
+        env.tier3_cache_cands = ai_cands
+    end
     return ai_cands
 end
 
@@ -256,11 +278,17 @@ function M.func(input, env)
 
     local order = nil
     local prewarmed = false
+    local pending = false
+    local tier3_ready = false
+    local inline_tier3 = {}
     if #full_cands >= 2 or (fragmented and #seg_keys >= 4) then
         local ck = prev_ctx .. "\t" .. seg_keys .. "\t" .. table.concat(full_texts, "\x1f") .. "\t" .. (fragmented and "1" or "0")
         if env.rank_cache_key == ck then
             order = env.rank_cache_order
             prewarmed = env.rank_cache_prewarmed
+            pending = env.rank_cache_pending
+            tier3_ready = env.rank_cache_tier3_ready
+            inline_tier3 = env.rank_cache_tier3_cands or {}
         else
             local payload = string.format(
                 '{"mode":"rerank","ctx":"%s","keys":"%s","cands":%s,"prewarm":true,"fragmented":%s}',
@@ -273,10 +301,16 @@ function M.func(input, env)
             if ok and resp then
                 order = parse_order(resp)
                 prewarmed = parse_bool_field(resp, "prewarmed")
+                pending = parse_bool_field(resp, "pending")
+                tier3_ready = parse_bool_field(resp, "tier3_ready")
+                inline_tier3 = parse_str_array(resp, "tier3_cands")
             end
             env.rank_cache_key = ck
             env.rank_cache_order = order
             env.rank_cache_prewarmed = prewarmed
+            env.rank_cache_pending = pending
+            env.rank_cache_tier3_ready = tier3_ready
+            env.rank_cache_tier3_cands = inline_tier3
         end
     end
 
@@ -295,8 +329,45 @@ function M.func(input, env)
         end
     end
 
+    local async_ready_hit = (ctx:get_property("ai_async_ready") == raw)
+    local slot2_ai = {}
+    if tier3_ready and #inline_tier3 > 0 then
+        slot2_ai = inline_tier3
+    elseif async_ready_hit then
+        slot2_ai = query_tier3(env, prev_ctx, seg_keys, true, 20)
+    end
+
+    if #slot2_ai > 0 then
+        ctx:set_property("ai_pending_input", "")
+    elseif pending and not async_ready_hit then
+        ctx:set_property("ai_pending_input", raw)
+    elseif ctx:get_property("ai_pending_input") == raw then
+        ctx:set_property("ai_pending_input", "")
+    end
+
     local seen = {}
-    for _, cand in ipairs(rime_cands) do
+    local top = rime_cands[1]
+    seen[top.text] = true
+    yield(top)
+
+    if #slot2_ai > 0 then
+        local injected = 0
+        for _, ai_text in ipairs(slot2_ai) do
+            if ai_text and #ai_text > 0 and not seen[ai_text] then
+                local c = Candidate("ai", start_pos, end_pos, ai_text, "[AI]")
+                c.quality = (injected == 0) and 95 or 90
+                yield(c)
+                seen[ai_text] = true
+                injected = injected + 1
+                if injected >= 2 then break end
+            end
+        end
+    elseif pending and not async_ready_hit then
+        yield(Candidate("ai_pending", start_pos, end_pos, "...", "[AI思考中]"))
+    end
+
+    for i = 2, #rime_cands do
+        local cand = rime_cands[i]
         if not seen[cand.text] then
             seen[cand.text] = true
             yield(cand)

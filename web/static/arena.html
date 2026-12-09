@@ -8,7 +8,7 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=2" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=3" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
@@ -23,7 +23,7 @@
       <header class="lobby-topbar">
         <div class="brand-cluster">
           <span class="pill-badge">厚德大道 ARENA</span>
-          <span class="online-pill" id="online-pill">在线 38 人</span>
+          <span class="online-pill" id="online-pill">在线 0 人</span>
         </div>
         <div class="top-actions">
           <button type="button" class="icon-btn" id="btn-open-guide" title="玩法引导">?</button>
@@ -76,7 +76,7 @@
       <div class="lobby-board">
         <div class="board-head">
           <span class="board-title">实时风云榜 · 点空闲约战 / 点激战观战踢馆</span>
-          <button type="button" class="sim-btn" id="btn-sim-challenge">模拟被踢馆</button>
+          <span class="ws-status-pill" id="ws-status-pill">连线中</span>
         </div>
         <div class="board-list" id="lobby-board-list"></div>
       </div>
@@ -290,6 +290,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=3"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=4"></script>
 </body>
 </html>

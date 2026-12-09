@@ -889,7 +889,13 @@ class ArenaHub:
                 self._enqueue(spec_sess, spec_end_msg, droppable=False)
         room.spectators.clear()
 
-    def _apply_draft_pick(self, session: PlayerSession, card_id: str) -> None:
+    def _apply_draft_pick(
+        self,
+        session: PlayerSession,
+        card_id: str,
+        *,
+        replace_id: str | None = None,
+    ) -> None:
         if card_id == "skip":
             session.score += self.skip_draft_bonus
         else:
@@ -901,10 +907,24 @@ class ArenaHub:
                     cur_lv = session.passives.get(card_id, 0)
                     if cur_lv > 0:
                         session.passives[card_id] = min(self.max_card_level, cur_lv + 1)
-                    elif len(session.passives) < self.max_passive_slots:
-                        session.passives[card_id] = 1
+                    else:
+                        if replace_id and replace_id in session.passives:
+                            session.passives.pop(replace_id, None)
+                        if len(session.passives) < self.max_passive_slots:
+                            session.passives[card_id] = 1
         session.pending_draft = None
         session.status = "idle"
+
+    def _assign_pair_roles(
+        self,
+        sess_a: PlayerSession,
+        sess_b: PlayerSession,
+    ) -> tuple[PlayerSession, PlayerSession]:
+        if sess_a.role_pref == "thief" or (
+            sess_b.role_pref == "police" and sess_a.role_pref != "police"
+        ):
+            return sess_b, sess_a
+        return sess_a, sess_b
 
     def _apply_active_card(
         self,
@@ -970,6 +990,20 @@ class ArenaHub:
                 else:
                     sess.status = "idle"
                 bot.next_action_at = now + self._bot_rng.uniform(1.2, 3.0)
+                cid = sess.queued_challenger_id
+                if cid:
+                    sess.queued_challenger_id = None
+                    challenger = self.players.get(cid)
+                    if (
+                        challenger is not None
+                        and self._is_session_active(challenger)
+                        and challenger.status not in ("playing", "drafting")
+                    ):
+                        if cid in self.match_queue:
+                            self.match_queue.remove(cid)
+                        police_s, thief_s = self._assign_pair_roles(challenger, sess)
+                        self._start_room(police_s, thief_s, now=now)
+                        continue
             elif sess.status in ("idle", "offline") and bot.auto_queue and now >= bot.next_action_at:
                 sess.role_pref = bot.role_pref
                 sess.status = "matching"
@@ -1177,7 +1211,7 @@ class ArenaHub:
 
         if mtype == "join":
             requested_pid = str(msg.get("player_id", "")).strip() or conn_player_id
-            nickname = str(msg.get("nickname", "")).strip()[:16] or f"同学_{requested_pid[-4:]}"
+            raw_nick = str(msg.get("nickname", "")).strip()[:16]
             role_pref = str(msg.get("role_pref", "auto"))
             if role_pref not in ("auto", "police", "thief"):
                 role_pref = "auto"
@@ -1193,12 +1227,19 @@ class ArenaHub:
                     self._start_writer(existing)
                 session = existing
                 conn_player_id = requested_pid
+            elif requested_pid != conn_player_id and session is not None:
+                # Migrate newly opened conn_* session onto client's persistent player_id
+                self.players.pop(conn_player_id, None)
+                session.player_id = requested_pid
+                self.players[requested_pid] = session
+                conn_player_id = requested_pid
             elif session is None:
                 session = PlayerSession(player_id=requested_pid)
                 self.players[requested_pid] = session
                 conn_player_id = requested_pid
 
-            session.nickname = nickname
+            if raw_nick:
+                session.nickname = raw_nick
             session.role_pref = role_pref
             session.disconnected_at = None
 
@@ -1215,15 +1256,21 @@ class ArenaHub:
                             "role": role,
                             "police_name": room.police_name,
                             "thief_name": room.thief_name,
+                            "duration_sec": room.duration_sec,
+                            "track_length": room.track_length,
                             "police_pos": round(room.police_pos, 2),
                             "thief_pos": round(room.thief_pos, 2),
                             "remain_sec": round(max(0.0, room.duration_sec - (now - room.started_at)), 2),
+                            "passives": dict(session.passives),
+                            "active_card": session.active_card,
                         }
                     ),
                     droppable=False,
                 )
             else:
-                session.status = "idle"
+                if session.status not in ("matching", "spectating", "drafting"):
+                    session.status = "idle"
+                rank_idx, _ = self._player_rank(session.player_id)
                 self._enqueue(
                     session,
                     _json_dumps(
@@ -1233,6 +1280,13 @@ class ArenaHub:
                             "nickname": session.nickname,
                             "role_pref": session.role_pref,
                             "score": session.score,
+                            "wins": session.wins,
+                            "losses": session.losses,
+                            "win_streak": session.win_streak,
+                            "lose_streak": session.lose_streak,
+                            "rank": rank_idx if session.nickname else 0,
+                            "passives": dict(session.passives),
+                            "active_card": session.active_card,
                         }
                     ),
                     droppable=False,
@@ -1277,6 +1331,129 @@ class ArenaHub:
                 self.match_queue.remove(session.player_id)
             if session.status == "matching":
                 session.status = "idle"
+                self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
+            return conn_player_id
+
+        if mtype == "reset_deck":
+            session.passives.clear()
+            session.active_card = None
+            self._enqueue(
+                session,
+                _json_dumps(
+                    {
+                        "type": "deck_sync",
+                        "passives": {},
+                        "active_card": None,
+                    }
+                ),
+                droppable=False,
+            )
+            return conn_player_id
+
+        if mtype == "quit_match":
+            if session.room_id and session.room_id in self.rooms:
+                rid = session.room_id
+                room = self.rooms[rid]
+                winner_role = "thief" if room.police_id == session.player_id else "police"
+                self._finish_room(room, winner_role, "forfeit", now)
+                self.rooms.pop(rid, None)
+            session.pending_draft = None
+            session.status = "idle"
+            self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
+            return conn_player_id
+
+        if mtype == "challenge":
+            target_id = str(msg.get("target_id", "")).strip()
+            if not session.nickname or session.status == "playing" or target_id == session.player_id:
+                self._enqueue(
+                    session,
+                    _json_dumps({"type": "challenge_error", "message": "请先输入昵称后再约战"}),
+                    droppable=False,
+                )
+                return conn_player_id
+            target = self.players.get(target_id)
+            if target is None or not self._is_session_active(target):
+                self._enqueue(
+                    session,
+                    _json_dumps({"type": "challenge_error", "message": "对方当前离线"}),
+                    droppable=False,
+                )
+                return conn_player_id
+            if target.is_bot and target.bot_enabled and target.status in ("idle", "matching"):
+                if session.player_id in self.match_queue:
+                    self.match_queue.remove(session.player_id)
+                if target.player_id in self.match_queue:
+                    self.match_queue.remove(target.player_id)
+                police_s, thief_s = self._assign_pair_roles(session, target)
+                self._start_room(police_s, thief_s, now=now)
+                return conn_player_id
+            if target.ws is not None and target.status in ("idle", "matching"):
+                c_rank, _ = self._player_rank(session.player_id)
+                self._enqueue(
+                    target,
+                    _json_dumps(
+                        {
+                            "type": "incoming_challenge",
+                            "challenger_id": session.player_id,
+                            "challenger_name": session.nickname,
+                            "challenger_rank": c_rank,
+                            "challenger_win_streak": session.win_streak,
+                            "timeout_sec": 5,
+                        }
+                    ),
+                    droppable=False,
+                )
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "challenge_sent",
+                            "target_id": target.player_id,
+                            "target_name": target.nickname,
+                        }
+                    ),
+                    droppable=False,
+                )
+                return conn_player_id
+            self._enqueue(
+                session,
+                _json_dumps({"type": "challenge_error", "message": "对方正在对局或抽卡中，可点击观战踢馆"}),
+                droppable=False,
+            )
+            return conn_player_id
+
+        if mtype == "accept_challenge":
+            cid = str(msg.get("challenger_id", "")).strip()
+            challenger = self.players.get(cid)
+            if (
+                challenger is not None
+                and self._is_session_active(challenger)
+                and session.status not in ("playing",)
+                and challenger.status not in ("playing",)
+            ):
+                if session.player_id in self.match_queue:
+                    self.match_queue.remove(session.player_id)
+                if challenger.player_id in self.match_queue:
+                    self.match_queue.remove(challenger.player_id)
+                police_s, thief_s = self._assign_pair_roles(session, challenger)
+                self._start_room(police_s, thief_s, now=now)
+            else:
+                self._enqueue(
+                    session,
+                    _json_dumps({"type": "challenge_error", "message": "挑战者已进入其他对局或离开"}),
+                    droppable=False,
+                )
+            return conn_player_id
+
+        if mtype == "decline_challenge":
+            cid = str(msg.get("challenger_id", "")).strip()
+            challenger = self.players.get(cid)
+            if challenger is not None and challenger.ws is not None:
+                self._enqueue(
+                    challenger,
+                    _json_dumps({"type": "challenge_declined", "by": session.nickname or "对手"}),
+                    droppable=False,
+                )
             return conn_player_id
 
         if mtype == "input":
@@ -1368,6 +1545,28 @@ class ArenaHub:
                 room.spectators.add(session.player_id)
                 session.spectate_room_id = rid
                 session.status = "spectating"
+                p_sess = self.players.get(room.police_id)
+                t_sess = self.players.get(room.thief_id)
+                p_rank, _ = self._player_rank(room.police_id)
+                t_rank, _ = self._player_rank(room.thief_id)
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "spectate_joined",
+                            "room_id": room.room_id,
+                            "police_name": room.police_name,
+                            "thief_name": room.thief_name,
+                            "police_rank": p_rank,
+                            "thief_rank": t_rank,
+                            "police_streak": p_sess.win_streak if p_sess else 0,
+                            "thief_streak": t_sess.win_streak if t_sess else 0,
+                            "queued_challengers": len(room.challenger_queue),
+                            "track_length": room.track_length,
+                        }
+                    ),
+                    droppable=False,
+                )
                 self._enqueue(session, self._build_room_tick_json(room, now), droppable=False)
             return conn_player_id
 
@@ -1377,6 +1576,7 @@ class ArenaHub:
             session.spectate_room_id = None
             if session.status == "spectating":
                 session.status = "idle"
+                self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
             return conn_player_id
 
         if mtype == "queue_challenge":
@@ -1399,7 +1599,12 @@ class ArenaHub:
 
         if mtype == "draft_pick":
             card_id = str(msg.get("card_id", "skip"))
-            self._apply_draft_pick(session, card_id)
+            replace_id = msg.get("replace_id")
+            self._apply_draft_pick(
+                session,
+                card_id,
+                replace_id=str(replace_id) if replace_id else None,
+            )
             self._enqueue(
                 session,
                 _json_dumps(
@@ -1412,6 +1617,7 @@ class ArenaHub:
                 ),
                 droppable=False,
             )
+            self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
             self._emit_incoming_challenge(session)
             return conn_player_id
 

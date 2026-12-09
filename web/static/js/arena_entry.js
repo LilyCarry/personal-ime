@@ -2,8 +2,6 @@ import { createMapAdapter } from '/static/arena/art/map_adapter.js';
 import { createTrackRenderer } from '/static/arena/art/track_renderer.js';
 import { cardSvgIcon } from '/static/arena/art/props.js';
 import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
-import { rollDraft } from '/static/arena/logic/draft_roller.js';
-import { createHumanTypingAgent, createLobbyBotEcosystem } from '/static/arena/logic/human_ai.js';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
@@ -62,8 +60,8 @@ function defaultProfile() {
     losses: 0,
     winStreak: 0,
     loseStreak: 0,
-    roundsSinceSsr: 0,
-    score: 0,
+    score: 100,
+    rank: 0,
     slots: {
       passives: [null, null, null, null],
       active: null
@@ -114,23 +112,48 @@ function markGuideDone() {
   }
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function metersToS(meters, trackLen) {
+  const len = Math.max(10, Number(trackLen) || 80);
+  const ratio = clamp(Number(meters || 0) / len, 0, 1);
+  return 0.08 + ratio * 0.86;
+}
+
 (async function bootstrap() {
-  const [rulesCfg, cardsCfg, dropRatesCfg, mapCfg, themeCfg] = await Promise.all([
-    loadJson('/static/arena/config/rules.json'),
-    loadJson('/static/arena/config/cards.json'),
-    loadJson('/static/arena/config/drop_rates.json'),
+  const [publicCfgRes, mapCfg, themeCfg] = await Promise.all([
+    loadJson('/api/arena/public-config').catch(async () => {
+      const [rules, cardsObj] = await Promise.all([
+        loadJson('/static/arena/config/rules.json'),
+        loadJson('/static/arena/config/cards.json')
+      ]);
+      return { rules, cards: cardsObj.cards };
+    }),
     loadJson('/static/arena/config/map_houde.json'),
     loadJson('/static/arena/config/theme.json')
   ]);
 
-  const cardById = Object.fromEntries(cardsCfg.cards.map((c) => [c.id, c]));
+  const rulesCfg = publicCfgRes.rules;
+  const cardsList = Array.isArray(publicCfgRes.cards) ? publicCfgRes.cards : [];
+  const cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
   const mapAdapter = createMapAdapter(mapCfg, themeCfg);
   const profile = loadProfile();
-  const botEco = createLobbyBotEcosystem({ wordBank: WORD_BANK, cardsById: cardById });
 
   // DOM Elements
   const wxBanner = document.getElementById('wx-banner');
   const btnWxClose = document.getElementById('btn-wx-close');
+  const onlinePill = document.getElementById('online-pill');
+  const wsStatusPill = document.getElementById('ws-status-pill');
   const views = {
     lobby: document.getElementById('view-lobby'),
     matching: document.getElementById('view-matching'),
@@ -150,7 +173,6 @@ function markGuideDone() {
   const btnResetDeck = document.getElementById('btn-reset-deck');
   const lobbyDeckPills = document.getElementById('lobby-deck-pills');
   const lobbyBoardList = document.getElementById('lobby-board-list');
-  const btnSimChallenge = document.getElementById('btn-sim-challenge');
 
   // Matching DOM
   const matchingBadge = document.getElementById('matching-badge');
@@ -210,7 +232,6 @@ function markGuideDone() {
   const guidePoliceIcon = document.getElementById('guide-police-icon');
   const guideThiefIcon = document.getElementById('guide-thief-icon');
   const guidePrompt = document.getElementById('guide-prompt');
-  const guideTargetLetter = document.getElementById('guide-target-letter');
   const guideKeysEl = document.getElementById('guide-keys');
 
   const modalChallenge = document.getElementById('modal-challenge');
@@ -287,6 +308,114 @@ function markGuideDone() {
     resizeActiveCanvases();
   }
 
+  function syncSlotsFromServer(passivesMap, activeCardId) {
+    const passArr = [null, null, null, null];
+    if (passivesMap && typeof passivesMap === 'object') {
+      Object.entries(passivesMap).slice(0, 4).forEach(([id, lv], idx) => {
+        passArr[idx] = { id, lv: Number(lv) || 1 };
+      });
+    }
+    profile.slots = {
+      passives: passArr,
+      active: activeCardId ? { id: activeCardId, lv: 1 } : null
+    };
+    saveProfile(profile);
+    renderLobbyDeck();
+  }
+
+  // ------------------------------------------------------------------
+  // WebSocket 实时连线管理
+  // ------------------------------------------------------------------
+  const wsState = {
+    ws: null,
+    connected: false,
+    reconnectAttempt: 0,
+    reconnectTimer: null,
+    onlineCount: 0,
+    activeRoomsCount: 0,
+    leaderboard: [],
+    rooms: []
+  };
+
+  const BACKOFF_MS = rulesCfg.sync?.reconnect_backoff_ms || [500, 1000, 2000];
+
+  function updateWsBadges() {
+    onlinePill.textContent = `在线 ${wsState.onlineCount} 人`;
+    wsStatusPill.classList.remove('is-online', 'is-offline');
+    if (wsState.connected) {
+      wsStatusPill.classList.add('is-online');
+      wsStatusPill.textContent = wsState.activeRoomsCount > 0
+        ? `已连线 · ${wsState.activeRoomsCount} 房激战`
+        : '已连线 · 实时同步';
+    } else {
+      wsStatusPill.classList.add('is-offline');
+      wsStatusPill.textContent = '重连中...';
+    }
+  }
+
+  function sendWs(payload) {
+    if (wsState.ws && wsState.ws.readyState === WebSocket.OPEN) {
+      wsState.ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }
+
+  function sendJoin() {
+    return sendWs({
+      type: 'join',
+      player_id: profile.playerId,
+      nickname: (profile.nickname || '').trim(),
+      role_pref: profile.rolePref || 'auto'
+    });
+  }
+
+  function connectWs() {
+    if (wsState.reconnectTimer) {
+      clearTimeout(wsState.reconnectTimer);
+      wsState.reconnectTimer = null;
+    }
+    if (wsState.ws && (wsState.ws.readyState === WebSocket.OPEN || wsState.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/arena`);
+    wsState.ws = ws;
+
+    ws.addEventListener('open', () => {
+      wsState.connected = true;
+      wsState.reconnectAttempt = 0;
+      updateWsBadges();
+      sendJoin();
+    });
+
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      handleServerMessage(msg);
+    });
+
+    const onCloseOrErr = () => {
+      wsState.connected = false;
+      wsState.ws = null;
+      updateWsBadges();
+      if (!wsState.reconnectTimer) {
+        const delay = BACKOFF_MS[Math.min(wsState.reconnectAttempt, BACKOFF_MS.length - 1)] || 2000;
+        wsState.reconnectAttempt += 1;
+        wsState.reconnectTimer = setTimeout(connectWs, delay);
+      }
+    };
+
+    ws.addEventListener('close', onCloseOrErr);
+    ws.addEventListener('error', () => {
+      try { ws.close(); } catch {}
+    });
+  }
+
   // ------------------------------------------------------------------
   // 微信提示条
   // ------------------------------------------------------------------
@@ -359,7 +488,7 @@ function markGuideDone() {
   btnOpenGuide.addEventListener('click', openGuide);
 
   // ------------------------------------------------------------------
-  // 大厅：必填昵称、阵营偏好、卡槽展示、模拟风云榜
+  // 大厅：必填昵称、阵营偏好、卡槽展示、实时服务器风云榜
   // ------------------------------------------------------------------
   function renderLobbyDeck() {
     lobbyDeckPills.innerHTML = '';
@@ -391,6 +520,9 @@ function markGuideDone() {
     } else if (profile.wins + profile.losses > 0) {
       myRankBadge.textContent = `${profile.wins}胜${profile.losses}负`;
       myRankBadge.style.background = '#E7E5E4';
+    } else if (profile.rank > 0) {
+      myRankBadge.textContent = `#${profile.rank}`;
+      myRankBadge.style.background = '#EDE6D6';
     } else {
       myRankBadge.textContent = '新秀';
       myRankBadge.style.background = '#EDE6D6';
@@ -413,9 +545,11 @@ function markGuideDone() {
     nickInputWrap.classList.remove('is-invalid');
     profile.nickname = val;
     saveProfile(profile);
+    sendJoin();
     return true;
   }
 
+  let nickDebounceId = null;
   nicknameInput.value = profile.nickname || '';
   nicknameInput.addEventListener('input', () => {
     profile.nickname = nicknameInput.value.trim();
@@ -424,6 +558,13 @@ function markGuideDone() {
       nickInputWrap.classList.remove('is-invalid');
     }
     saveProfile(profile);
+    if (nickDebounceId) clearTimeout(nickDebounceId);
+    nickDebounceId = setTimeout(() => {
+      if (profile.nickname) sendJoin();
+    }, 450);
+  });
+  nicknameInput.addEventListener('blur', () => {
+    if (profile.nickname) sendJoin();
   });
 
   function syncRoleButtons() {
@@ -436,6 +577,7 @@ function markGuideDone() {
       profile.rolePref = btn.dataset.role;
       saveProfile(profile);
       syncRoleButtons();
+      if (profile.nickname) sendJoin();
     });
   });
 
@@ -443,143 +585,133 @@ function markGuideDone() {
     profile.slots = { passives: [null, null, null, null], active: null };
     saveProfile(profile);
     renderLobbyDeck();
+    sendWs({ type: 'reset_deck' });
   });
 
-  function resolvePlayerRole() {
-    if (profile.rolePref === 'police') return 'police';
-    if (profile.rolePref === 'thief') return 'thief';
-    return Math.random() < 0.5 ? 'police' : 'thief';
-  }
-
   let lastBoardSignature = '';
-  let lastBoardRenderAt = 0;
-
   function renderLeaderboard(force = false) {
-    const entries = botEco.getLeaderboard();
-    const sig = entries.map((p) => `${p.id}:${p.rank}:${p.streak}:${p.status}:${p.roomId || ''}`).join('|');
-    const now = performance.now();
+    const entries = wsState.leaderboard || [];
+    const sig = entries
+      .map((p) => `${p.player_id}:${p.rank}:${p.score}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
+      .join('|');
     if (!force && sig === lastBoardSignature) return;
-    if (!force && now - lastBoardRenderAt < 800) return;
-
     lastBoardSignature = sig;
-    lastBoardRenderAt = now;
+
     lobbyBoardList.innerHTML = '';
+    if (!entries.length) {
+      lobbyBoardList.innerHTML =
+        '<div class="board-empty">当前服务器大厅暂无其他在线玩家或机器人。<br>点击上方「立刻开追」等待 3 秒将自动接入幽灵分身，或在后台创建陪跑机器人。</div>';
+      return;
+    }
 
     entries.forEach((p) => {
       const row = document.createElement('div');
       row.className = 'board-row';
       const rankCls = p.rank <= 3 ? ` top${p.rank}` : '';
-      const isLive = p.status === 'live' || p.status === 'drafting';
-      const aiBadge = p.isFeaturedBot ? '<span class="ai-bot-tag">AI</span>' : '';
-      const actionLabel = p.status === 'drafting' ? '抽卡中 · 观战' : (isLive ? '激战中 · 观战' : '空闲 · 约战');
+      const isSelf = p.player_id === profile.playerId;
+      const isPlaying = p.status === 'playing' || p.status === 'drafting';
+      const isOffline = p.status === 'offline';
+      const aiBadge = p.is_bot ? '<span class="ai-bot-tag">AI</span>' : '';
+      const selfBadge = isSelf ? '<span class="ai-bot-tag">我</span>' : '';
+
+      let actionLabel = '空闲 · 约战';
+      let actionCls = 'is-idle';
+      if (isPlaying && p.room_id) {
+        actionLabel = p.status === 'drafting' ? '抽卡中 · 观战' : '激战中 · 观战';
+        actionCls = 'is-live';
+      } else if (isSelf) {
+        actionLabel = '我自己';
+      } else if (isOffline) {
+        actionLabel = '离线';
+      }
+
+      const subParts = [`${p.score}分`];
+      if (p.win_streak > 0) subParts.push(`${p.win_streak}连胜`);
+      else if (p.wins > 0) subParts.push(`${p.wins}胜`);
+
       row.innerHTML = `
         <div class="board-row-left">
           <span class="rank-num${rankCls}">#${p.rank}</span>
           <div class="player-meta">
-            <span class="player-name">${p.name}${aiBadge} · ${p.streak}连胜</span>
+            <span class="player-name">${escapeHtml(p.nickname)}${aiBadge}${selfBadge} · ${subParts.join(' · ')}</span>
           </div>
         </div>
-        <span class="status-action-btn ${isLive ? 'is-live' : 'is-idle'}">${actionLabel}</span>
+        <span class="status-action-btn ${actionCls}">${actionLabel}</span>
       `;
+
       row.addEventListener('click', () => {
-        if (isLive && p.roomId) {
-          startSpectateRoom(p);
-        } else {
-          if (!ensureNickname()) return;
-          startDirectInvite(p);
+        if (isPlaying && p.room_id) {
+          sendWs({ type: 'spectate', room_id: p.room_id });
+          return;
         }
+        if (isSelf || isOffline) return;
+        if (!ensureNickname()) return;
+        startDirectInvite(p);
       });
       lobbyBoardList.appendChild(row);
     });
   }
 
   // ------------------------------------------------------------------
-  // 匹配 & 约战等待
+  // 匹配 & 约战等待（服务端驱动）
   // ------------------------------------------------------------------
-  function pickMatchBot() {
-    const entries = botEco.getLeaderboard();
-    const idleBots = entries.filter((b) => b.status === 'idle');
-    const pool = idleBots.length > 0 ? idleBots : entries;
-    return pool[Math.floor(Math.random() * pool.length)];
-  }
-
   function startQuickMatchmaking() {
     if (!ensureNickname()) return;
+    if (!wsState.connected) {
+      connectWs();
+      nickError.textContent = '正在连接服务器，请稍候 1 秒重试...';
+      nickError.classList.remove('is-hidden');
+      return;
+    }
     clearTransientTimers();
     showView('matching');
-
-    const myRole = resolvePlayerRole();
-    const pickedOpp = pickMatchBot();
-    const isGhost = pickedOpp.status !== 'idle' && Math.random() < 0.45;
-    const oppName = isGhost ? `${pickedOpp.name}(幽灵分身)` : pickedOpp.name;
-    const waitMs = isGhost ? 2300 : 1150;
-
     matchingBadge.textContent = '雷达搜人中';
     matchingTitle.textContent = '正在匹配在线同学...';
     matchingSub.textContent = `偏好：${profile.rolePref === 'police' ? '警察' : (profile.rolePref === 'thief' ? '小偷' : '快速随机')} · 3秒无真人接入幽灵`;
     matchingVsBox.classList.add('is-hidden');
 
-    addTimer(() => {
-      matchingBadge.textContent = isGhost ? '接入幽灵' : '匹配成功';
-      matchingTitle.textContent = isGhost ? '已为你匹配同段位幽灵分身' : '已锁定教室在线对手';
-      matchingSub.textContent = '1 秒后发车冲刺厚德大道...';
-      matchingVsBox.classList.remove('is-hidden');
-      vsPoliceName.textContent = myRole === 'police' ? profile.nickname : oppName;
-      vsThiefName.textContent = myRole === 'thief' ? profile.nickname : oppName;
-
-      addTimer(() => {
-        startMatch({
-          myRole,
-          oppBot: pickedOpp,
-          oppDisplayName: oppName
-        });
-      }, 900);
-    }, waitMs);
+    sendWs({ type: 'queue', role_pref: profile.rolePref });
   }
 
   function startDirectInvite(targetPlayer) {
+    if (!wsState.connected) return;
     clearTransientTimers();
     showView('matching');
-    const myRole = resolvePlayerRole();
-    const freshBot = botEco.getBotById(targetPlayer.id) || targetPlayer;
     matchingBadge.textContent = '约战发出';
-    matchingTitle.textContent = `正在向 #${freshBot.rank} ${freshBot.name} 发起约战...`;
-    matchingSub.textContent = `对方空闲中（${freshBot.streak}连胜），等待应战`;
+    matchingTitle.textContent = `正在向 #${targetPlayer.rank} ${targetPlayer.nickname} 发起约战...`;
+    matchingSub.textContent = targetPlayer.is_bot ? '机器人正在应战...' : '等待对方确认接战（5秒内有效）';
     matchingVsBox.classList.add('is-hidden');
-
-    addTimer(() => {
-      matchingBadge.textContent = '对方接战';
-      matchingTitle.textContent = `${freshBot.name} 已接下战书！`;
-      matchingSub.textContent = '立刻进入 20 秒厚德大道 1v1';
-      matchingVsBox.classList.remove('is-hidden');
-      vsPoliceName.textContent = myRole === 'police' ? profile.nickname : freshBot.name;
-      vsThiefName.textContent = myRole === 'thief' ? profile.nickname : freshBot.name;
-
-      addTimer(() => {
-        startMatch({
-          myRole,
-          oppBot: freshBot,
-          oppDisplayName: freshBot.name
-        });
-      }, 850);
-    }, 1100 + Math.round(Math.random() * 650));
+    sendWs({ type: 'challenge', target_id: targetPlayer.player_id });
   }
 
   btnQuickPlay.addEventListener('click', startQuickMatchmaking);
   btnCancelMatch.addEventListener('click', () => {
     clearTransientTimers();
+    sendWs({ type: 'cancel_queue' });
     showView('lobby');
   });
 
   // ------------------------------------------------------------------
-  // 2.5D 实时观战 + 排队踢馆（由 Bot 生态实时房间驱动）
+  // 2.5D 实时观战 + 排队踢馆（由服务端 room_tick 驱动）
   // ------------------------------------------------------------------
   const spectateState = {
     active: false,
     roomId: null,
     queued: false,
     queuePos: 0,
-    finishHandledRoomId: null
+    trackLength: 80,
+    policeName: '警察',
+    thiefName: '小偷',
+    policeS: 0.1,
+    thiefS: 0.225,
+    targetPoliceS: 0.1,
+    targetThiefS: 0.225,
+    remainSec: 20,
+    policeKey: '',
+    thiefKey: '',
+    fxMode: 'normal',
+    bananaS: null,
+    thiefSlipping: false
   };
 
   function renderSpectateQueueUi() {
@@ -589,109 +721,41 @@ function markGuideDone() {
       btnQueueChallenge.classList.add('is-hidden');
       btnCancelQueue.classList.remove('is-hidden');
     } else {
-      specQueueStatus.textContent = '当前场边排队：1 人';
+      specQueueStatus.textContent = '当前可预约下局踢馆';
       specQueueHint.textContent = '点击预约后，待房内胜者抽完卡即发起 1v1 踢馆';
       btnQueueChallenge.classList.remove('is-hidden');
       btnCancelQueue.classList.add('is-hidden');
     }
   }
 
-  function bindSpectateRoomHeaders(room) {
-    const p = room.police;
-    const t = room.thief;
-    if (!p || !t) return;
-    spectateTitle.textContent = `#${p.rank} ${p.name}(警) vs #${t.rank} ${t.name}(匪)`;
-    specPoliceInfo.textContent = `#${p.rank} ${p.name} · ${p.streak}连胜`;
-    specThiefInfo.textContent = `#${t.rank} ${t.name} · ${t.streak}连胜`;
-  }
-
-  function startSpectateRoom(hostPlayer) {
-    clearTransientTimers();
-    spectateState.active = true;
-    spectateState.roomId = hostPlayer.roomId;
-    spectateState.queued = false;
-    spectateState.queuePos = 0;
-    spectateState.finishHandledRoomId = null;
-
-    const liveRoom = spectateState.roomId ? botEco.getLiveRoom(spectateState.roomId) : null;
-    if (liveRoom) {
-      bindSpectateRoomHeaders(liveRoom);
-    } else {
-      const opp = hostPlayer.roomOpp || { rank: 5, name: '李想', streak: 1 };
-      spectateTitle.textContent = `#${hostPlayer.rank} ${hostPlayer.name}(警) vs #${opp.rank} ${opp.name}(匪)`;
-      specPoliceInfo.textContent = `#${hostPlayer.rank} ${hostPlayer.name} · ${hostPlayer.streak}连胜`;
-      specThiefInfo.textContent = `#${opp.rank} ${opp.name} · ${opp.streak}连胜`;
-    }
-    spectateBanner.classList.add('is-hidden');
-    renderSpectateQueueUi();
-    showView('spectate');
-  }
-
   function stepSpectate(dt, timeSec) {
     if (!spectateState.active) return;
-    let room = spectateState.roomId ? botEco.getLiveRoom(spectateState.roomId) : null;
-
-    if (!room) {
-      // 如果原房间已撤离，自动切到当前大厅正在进行的新房间保持连续观战
-      const nextHost = botEco.getLeaderboard().find((b) => b.status === 'live' && b.roomId);
-      if (nextHost) {
-        spectateState.roomId = nextHost.roomId;
-        spectateState.finishHandledRoomId = null;
-        room = botEco.getLiveRoom(nextHost.roomId);
-        if (room) {
-          bindSpectateRoomHeaders(room);
-          spectateBanner.classList.add('is-hidden');
-        }
-      }
-      if (!room) return;
-    }
-
-    if (room.phase === 'drafting' && spectateState.finishHandledRoomId !== room.id) {
-      spectateState.finishHandledRoomId = room.id;
-      const winner = room.winner === 'police' ? room.police : room.thief;
-      const winName = winner ? winner.name : '胜者';
-      spectateBanner.textContent = `${winName} 胜出！正在 3D 抽卡选牌...`;
-      spectateBanner.classList.remove('is-hidden');
-
-      if (spectateState.queued && winner) {
-        addTimer(() => {
-          if (!spectateState.active) return;
-          spectateBanner.textContent = `${winner.name} 已接下你的踢馆！发车...`;
-          addTimer(() => {
-            if (!spectateState.active) return;
-            spectateState.active = false;
-            startMatch({
-              myRole: resolvePlayerRole(),
-              oppBot: winner,
-              oppDisplayName: winner.name
-            });
-          }, 900);
-        }, 1450);
-      }
-    }
+    spectateState.remainSec = Math.max(0, spectateState.remainSec - dt);
+    const k = clamp(dt * 10, 0, 1);
+    spectateState.policeS += (spectateState.targetPoliceS - spectateState.policeS) * k;
+    spectateState.thiefS += (spectateState.targetThiefS - spectateState.thiefS) * k;
 
     spectateRenderer.render({
       viewMode: 'spectate',
       match: {
-        policeS: room.policeS,
-        thiefS: room.thiefS,
-        remainSec: room.remainSec,
-        policeName: room.police ? room.police.name : '警察',
-        thiefName: room.thief ? room.thief.name : '小偷',
-        policeKey: room.policeKey || 'F',
-        thiefKey: room.thiefKey || 'J',
-        bananaS: room.bananaS,
-        thiefSlipping: room.thiefSlipping,
-        fxMode: room.fxMode
+        policeS: spectateState.policeS,
+        thiefS: spectateState.thiefS,
+        remainSec: spectateState.remainSec,
+        policeName: spectateState.policeName,
+        thiefName: spectateState.thiefName,
+        policeKey: spectateState.policeKey,
+        thiefKey: spectateState.thiefKey,
+        bananaS: spectateState.bananaS,
+        thiefSlipping: spectateState.thiefSlipping,
+        fxMode: spectateState.fxMode
       }
     }, timeSec, dt);
   }
 
   btnQueueChallenge.addEventListener('click', () => {
     if (!ensureNickname()) return;
-    spectateState.queued = true;
-    spectateState.queuePos = 1;
-    renderSpectateQueueUi();
+    if (!spectateState.roomId) return;
+    sendWs({ type: 'queue_challenge', room_id: spectateState.roomId });
   });
   btnCancelQueue.addEventListener('click', () => {
     spectateState.queued = false;
@@ -699,24 +763,26 @@ function markGuideDone() {
   });
   btnLeaveSpectate.addEventListener('click', () => {
     spectateState.active = false;
+    spectateState.roomId = null;
     clearTransientTimers();
+    sendWs({ type: 'leave_spectate' });
     showView('lobby');
   });
 
   // ------------------------------------------------------------------
-  // 20s 1v1 实战与 26 键虚拟键盘
+  // 20s 1v1 实战与 26 键虚拟键盘（服务端状态同步 + 60fps 平滑插值）
   // ------------------------------------------------------------------
   const match = {
     active: false,
+    roomId: null,
     myRole: 'police',
-    oppBotId: 'hydrogen',
-    oppName: 'Hydrogen',
-    oppRank: 1,
-    oppStreak: 3,
-    aiAgent: null,
+    oppName: '对手',
+    trackLength: 80,
     oppSlipping: false,
-    policeS: 0.10,
-    thiefS: 0.225, // 初始 10m = 10/80 = 0.125
+    policeS: 0.08,
+    thiefS: 0.1875,
+    targetPoliceS: 0.08,
+    targetThiefS: 0.1875,
     remainSec: 20,
     wordIdx: 0,
     syllables: [],
@@ -882,6 +948,7 @@ function markGuideDone() {
   function advanceCursor() {
     const curSyl = match.syllables[match.curS] || '';
     match.curC += 1;
+    let wordCompleted = false;
     if (match.curC >= curSyl.length) {
       match.curS += 1;
       match.curC = 0;
@@ -889,8 +956,8 @@ function markGuideDone() {
     if (match.curS >= match.syllables.length) {
       match.wordIdx += 1;
       loadWord(match.wordIdx);
+      wordCompleted = true;
     } else {
-      // Check auto_complete trigger
       if (getPassiveLv('auto_complete') > 0 && curSyl.length >= 3 && match.curC / curSyl.length >= 0.6) {
         match.autoStartAt = performance.now();
       } else {
@@ -899,6 +966,7 @@ function markGuideDone() {
       renderSyllables();
       renderKeyboardVisuals();
     }
+    return wordCompleted;
   }
 
   function handleKeyPress(rawKey) {
@@ -916,14 +984,12 @@ function markGuideDone() {
     const { target } = getTargetAndNext();
     const neighbors = getUnlockedNeighborSet(target);
 
-    // 宽容省键：若已到韵母，按下一音节声母直接放行
     let skipStep = false;
     if (getPassiveLv('forgive_vowel') > 0 && match.curC >= 1 && match.curS + 1 < match.syllables.length) {
       const nextIni = match.syllables[match.curS + 1][0];
       if (letter === nextIni) skipStep = true;
     }
 
-    // 模糊音：缺失 h / g 放行
     let fuzzyStep = false;
     if (getPassiveLv('fuzzy_pinyin') > 0 && (target === 'h' || target === 'g')) {
       const nextCh = (match.syllables[match.curS] || '')[match.curC + 1] || '';
@@ -931,6 +997,7 @@ function markGuideDone() {
     }
 
     const hit = isFever || letter === target || neighbors.has(letter) || skipStep || fuzzyStep;
+    let wordDone = false;
 
     if (hit) {
       vibrateHit();
@@ -940,11 +1007,12 @@ function markGuideDone() {
       match.charge = Math.min(match.maxCharge, match.charge + 1);
       match.myKeyBubble = letter.toUpperCase();
 
-      const stepS = isFever ? 0.0155 : 0.0125;
+      // Optimistic micro-step so mobile feedback feels instantaneous
+      const optimisticStep = 0.005;
       if (match.myRole === 'police') {
-        match.policeS = Math.min(0.95, match.policeS + stepS);
+        match.targetPoliceS = Math.min(0.94, match.targetPoliceS + optimisticStep);
       } else {
-        match.thiefS = Math.min(0.95, match.thiefS + stepS);
+        match.targetThiefS = Math.min(0.94, match.targetThiefS + optimisticStep);
       }
 
       if (skipStep) {
@@ -953,27 +1021,34 @@ function markGuideDone() {
         if (match.curS >= match.syllables.length) {
           match.wordIdx += 1;
           loadWord(match.wordIdx);
+          wordDone = true;
         } else {
           renderSyllables();
           renderKeyboardVisuals();
         }
         matchToast.textContent = '宽容省键直通!';
       } else if (fuzzyStep) {
-        advanceCursor();
-        advanceCursor();
+        wordDone = advanceCursor();
+        if (!wordDone) wordDone = advanceCursor();
         matchToast.textContent = '模糊音自动补全!';
       } else {
-        advanceCursor();
+        wordDone = advanceCursor();
         matchToast.textContent = neighbors.has(letter) && letter !== target ? '邻键绿区生效!' : '命中推进!';
       }
     } else {
-      // 打错不震动，仅轻微抖动字母
       match.misses += 1;
       match.combo = 0;
       match.shakeCur = true;
       matchToast.textContent = '敲错了，点亮橙键继续';
       renderSyllables();
     }
+
+    sendWs({
+      type: 'input',
+      key: letter,
+      hit,
+      word_done: wordDone
+    });
 
     const total = Math.max(1, match.hits + match.misses);
     matchComboEl.textContent = String(match.combo);
@@ -985,89 +1060,60 @@ function markGuideDone() {
     if (!match.active || match.charge < match.maxCharge || !profile.slots.active) return;
     const actId = profile.slots.active.id;
     match.charge = 0;
+    profile.slots.active = null;
+    saveProfile(profile);
+    renderLobbyDeck();
     updateActiveSkillButton();
-    const now = performance.now();
 
-    if (actId === 'shared_fever') {
-      match.feverUntil = now + 4000;
-      if (match.aiAgent) match.aiAgent.receiveDebuff('shared_fever', now, 4000);
-      matchToast.textContent = '全场无双 4s! 乱按狂飙';
-    } else if (actId === 'blackout_caps') {
-      if (match.aiAgent) match.aiAgent.receiveDebuff('blackout_caps', now, 3500);
-      matchToast.textContent = '对对手释放关灯无刻!';
-    } else if (actId === 'banana_peel') {
-      const targetS = match.myRole === 'police' ? match.thiefS : match.policeS;
-      match.bananaS = Math.min(0.94, targetS + 0.015);
-      match.thiefSlipUntil = now + 1200;
-      if (match.aiAgent) match.aiAgent.receiveDebuff('banana_peel', now, 1200);
-      matchToast.textContent = '扔出香蕉皮! 对手原地打滑';
-    } else if (actId === 'key_swap') {
-      if (match.aiAgent) match.aiAgent.receiveDebuff('key_swap', now, 4000);
-      matchToast.textContent = '互换了对手一组高频键帽!';
-    } else if (actId === 'faulty_key') {
-      if (match.aiAgent) match.aiAgent.receiveDebuff('faulty_key', now, 4000);
-      matchToast.textContent = '传染坏键盘给对手!';
-    } else if (actId === 'dialect_drop') {
-      if (match.aiAgent) match.aiAgent.receiveDebuff('dialect_drop', now, 3500);
-      matchToast.textContent = '空投方言难词给对手!';
-    } else if (actId === 'ai_instant_word') {
-      if (match.myRole === 'police') match.policeS = Math.min(0.95, match.policeS + 0.045);
-      else match.thiefS = Math.min(0.95, match.thiefS + 0.045);
+    sendWs({ type: 'cast_active', card_id: actId });
+
+    if (actId === 'ai_instant_word') {
       match.wordIdx += 1;
       loadWord(match.wordIdx);
       matchToast.textContent = 'AI 秒词瞬移前进!';
-    } else {
-      matchToast.textContent = '已释放主动干扰!';
     }
-    renderKeyboardVisuals();
   });
 
-  function startMatch({ myRole, oppBot = null, oppDisplayName = null }) {
+  function beginLiveMatch(msg) {
     clearTransientTimers();
-    const resolvedBot = oppBot || botEco.getBotById('hydrogen') || botEco.getLeaderboard()[0];
-    const oppName = oppDisplayName || resolvedBot.name;
-    const oppRole = myRole === 'police' ? 'thief' : 'police';
-    const startMs = performance.now();
+    const myRole = msg.role === 'thief' ? 'thief' : 'police';
+    const trackLen = Number(msg.track_length || rulesCfg.match?.track_length_meters || 80);
+    const pS = metersToS(msg.police_pos ?? 0, trackLen);
+    const tS = metersToS(msg.thief_pos ?? 10, trackLen);
+    const oppName = myRole === 'police' ? (msg.thief_name || '对手') : (msg.police_name || '对手');
 
     match.active = true;
+    match.roomId = msg.room_id;
     match.myRole = myRole;
-    match.oppBotId = resolvedBot.id;
     match.oppName = oppName;
-    match.oppStreak = resolvedBot.streak || 0;
-    match.oppRank = resolvedBot.rank || 1;
+    match.trackLength = trackLen;
     match.oppSlipping = false;
-    match.policeS = 0.10;
-    match.thiefS = 0.225;
-    match.remainSec = rulesCfg.match.round_duration_sec || 20;
+    match.policeS = pS;
+    match.thiefS = tS;
+    match.targetPoliceS = pS;
+    match.targetThiefS = tS;
+    match.remainSec = Number(msg.remain_sec ?? msg.duration_sec ?? rulesCfg.match?.round_duration_sec ?? 20);
     match.wordIdx = Math.floor(Math.random() * WORD_BANK.length);
     match.combo = 0;
     match.hits = 0;
     match.misses = 0;
-    match.charge = 2; // 初始少量充能方便课堂首局体验主动卡
+    match.charge = 2;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
     match.swapUntil = 0;
     match.swapPair = null;
     match.thiefSlipUntil = 0;
     match.bananaS = null;
-    match.myKeyBubble = 'F';
-    match.oppKeyBubble = 'J';
+    match.myKeyBubble = '';
+    match.oppKeyBubble = '';
     match.lastVisFlags = '';
-
-    match.aiAgent = createHumanTypingAgent({
-      persona: resolvedBot.persona || { archetype: '手速王' },
-      role: oppRole,
-      wordBank: WORD_BANK,
-      cardsById: cardById,
-      slots: resolvedBot.slots || { passives: [], active: null },
-      startTimeMs: startMs
-    });
 
     matchRoleTag.textContent = myRole === 'police' ? '我是警察' : '我是小偷';
     matchRoleTag.classList.toggle('is-thief', myRole === 'thief');
     matchVsLabel.textContent = (myRole === 'police' ? '追击 ' : '甩开 ') + oppName;
     matchComboEl.textContent = '0';
     matchAccEl.textContent = '100%';
+    matchToast.textContent = '点亮橙键开跑!';
     matchResultBanner.classList.add('is-hidden');
     matchAutoFill.style.width = '0%';
     matchAutoText.textContent = getPassiveLv('auto_complete') > 0 ? '读条补全就绪' : '读条补全(抽卡解锁)';
@@ -1077,37 +1123,28 @@ function markGuideDone() {
     showView('match');
   }
 
-  function finishMatch(won, reasonText) {
-    if (!match.active) return;
-    match.active = false;
-    matchResultBanner.textContent = reasonText;
-    matchResultBanner.classList.remove('is-hidden');
-
-    if (won) {
-      profile.wins += 1;
-      profile.winStreak += 1;
-      profile.loseStreak = 0;
-      profile.score += 30;
-    } else {
-      profile.losses += 1;
-      profile.loseStreak += 1;
-      profile.winStreak = 0;
-      profile.score += 10;
+  function applyServerChaosEvent(msg, now) {
+    const cid = msg.card_id;
+    const isMine = msg.by === match.myRole;
+    if (cid === 'shared_fever') {
+      match.feverUntil = now + 4000;
+      matchToast.textContent = isMine ? '全场无双 4s! 乱按狂飙' : `${match.oppName} 开启全场无双!`;
+      renderKeyboardVisuals();
+      return;
     }
-    saveProfile(profile);
-    if (match.oppBotId) {
-      botEco.recordHumanResult({ botId: match.oppBotId, humanWon: won });
+    if (isMine) {
+      if (cid === 'banana_peel') {
+        match.bananaS = Math.min(0.94, (match.myRole === 'police' ? match.thiefS : match.policeS) + 0.012);
+        match.oppSlipping = true;
+        addTimer(() => { match.oppSlipping = false; }, 1200);
+        matchToast.textContent = '扔出香蕉皮! 对手打滑';
+      } else {
+        matchToast.textContent = '已向对手释放干扰卡!';
+      }
+      return;
     }
-    updateRankBadge();
-    renderLeaderboard(true);
 
-    addTimer(() => {
-      openDraftScreen(won, reasonText);
-    }, 1050);
-  }
-
-  function applyAiActiveCardToHuman(fired, now) {
-    const cid = fired.cardId;
+    // Applied to me by opponent
     if (cid === 'blackout_caps') {
       match.blackoutUntil = now + 3500;
       matchToast.textContent = `${match.oppName} 触发关灯无刻!`;
@@ -1116,30 +1153,31 @@ function markGuideDone() {
       match.swapUntil = now + 4000;
       matchToast.textContent = `${match.oppName} 互换了你的键帽!`;
     } else if (cid === 'banana_peel') {
-      const targetS = match.myRole === 'police' ? match.policeS : match.thiefS;
-      match.bananaS = Math.min(0.94, targetS + 0.01);
+      const myS = match.myRole === 'police' ? match.policeS : match.thiefS;
+      match.bananaS = Math.min(0.94, myS + 0.01);
       match.thiefSlipUntil = now + 1200;
       matchToast.textContent = `${match.oppName} 甩出香蕉皮!`;
-    } else if (cid === 'shared_fever') {
-      match.feverUntil = now + 4000;
-      matchToast.textContent = `${match.oppName} 开启全场无双!`;
     } else if (cid === 'faulty_key') {
-      if (getPassiveLv('debounce_shield') > 0) {
-        matchToast.textContent = '去抖电容挡下对方坏键盘!';
-      } else {
-        matchToast.textContent = `${match.oppName} 传染了坏键盘!`;
-      }
+      matchToast.textContent = getPassiveLv('debounce_shield') > 0
+        ? '去抖电容挡下对方坏键盘!'
+        : `${match.oppName} 传染了坏键盘!`;
     } else if (cid === 'dialect_drop') {
       matchToast.textContent = `${match.oppName} 空投了方言长词!`;
     } else if (cid === 'ai_instant_word') {
       matchToast.textContent = `${match.oppName} 触发 AI 秒词前冲!`;
     }
+    renderKeyboardVisuals();
   }
 
   function stepMatch(dt, timeSec) {
     if (!match.active) return;
     const now = performance.now();
     match.remainSec = Math.max(0, match.remainSec - dt);
+
+    // Lerp rendered runner positions cleanly toward latest server tick
+    const lerpAlpha = clamp(dt * 10, 0, 1);
+    match.policeS += (match.targetPoliceS - match.policeS) * lerpAlpha;
+    match.thiefS += (match.targetThiefS - match.thiefS) * lerpAlpha;
 
     // 自动补全读条
     if (match.autoStartAt > 0 && getPassiveLv('auto_complete') > 0) {
@@ -1148,35 +1186,12 @@ function markGuideDone() {
       if (p >= 1) {
         match.autoStartAt = 0;
         matchAutoFill.style.width = '0%';
-        if (match.myRole === 'police') match.policeS = Math.min(0.95, match.policeS + 0.022);
-        else match.thiefS = Math.min(0.95, match.thiefS + 0.022);
         match.wordIdx += 1;
         loadWord(match.wordIdx);
+        sendWs({ type: 'input', key: ' ', hit: true, word_done: true });
       }
     } else {
       matchAutoFill.style.width = '0%';
-    }
-
-    // 拟人化 AI 推进与真实按键气泡
-    if (match.aiAgent) {
-      const aiOut = match.aiAgent.step(now, dt, {
-        policeS: match.policeS,
-        thiefS: match.thiefS,
-        remainSec: match.remainSec,
-        trackMeters: mapCfg.world.track_meters
-      });
-      if (aiOut.advanceS > 0) {
-        if (match.myRole === 'police') {
-          match.thiefS = Math.min(0.95, match.thiefS + aiOut.advanceS);
-        } else {
-          match.policeS = Math.min(0.95, match.policeS + aiOut.advanceS);
-        }
-      }
-      if (aiOut.keyBubble) match.oppKeyBubble = aiOut.keyBubble;
-      match.oppSlipping = aiOut.slipping;
-      if (aiOut.activeCardFired) {
-        applyAiActiveCardToHuman(aiOut.activeCardFired, now);
-      }
     }
 
     const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}`;
@@ -1199,27 +1214,19 @@ function markGuideDone() {
         remainSec: match.remainSec,
         policeKey: match.myRole === 'police' ? match.myKeyBubble : match.oppKeyBubble,
         thiefKey: match.myRole === 'thief' ? match.myKeyBubble : match.oppKeyBubble,
-        thiefSlipping: match.myRole === 'police' ? match.oppSlipping : now < match.thiefSlipUntil,
+        thiefSlipping: (now < match.thiefSlipUntil) || match.oppSlipping,
         bananaS: fxMode === 'banana' ? match.bananaS : null,
         fxMode,
         showHud: true
       }
     }, timeSec, dt);
-
-    const caught = match.policeS >= match.thiefS;
-    const escaped = match.thiefS >= 0.94 || match.remainSec <= 0;
-    if (caught) {
-      const won = match.myRole === 'police';
-      finishMatch(won, won ? '抓捕成功！' : '被警察追上了');
-    } else if (escaped) {
-      const won = match.myRole === 'thief';
-      finishMatch(won, won ? '成功逃脱！' : '小偷溜走了');
-    }
   }
 
   btnQuitMatch.addEventListener('click', () => {
     match.active = false;
+    match.roomId = null;
     clearTransientTimers();
+    sendWs({ type: 'quit_match' });
     showView('lobby');
   });
 
@@ -1233,7 +1240,7 @@ function markGuideDone() {
   });
 
   // ------------------------------------------------------------------
-  // 赛后 3D 肉鸽抽卡 + 场边踢馆弹窗
+  // 赛后 3D 肉鸽抽卡（使用服务端下发的 draft_options）
   // ------------------------------------------------------------------
   const draftState = {
     cards: [],
@@ -1241,8 +1248,7 @@ function markGuideDone() {
     canPick: false,
     pickedIdx: -1,
     awaitingReplace: null,
-    keyEls: {},
-    afterChallengeTimer: null
+    keyEls: {}
   };
 
   function buildDraftMiniKb() {
@@ -1295,13 +1301,7 @@ function markGuideDone() {
     draftSlotDock.appendChild(aEl);
   }
 
-  function getOwnedLevelsMap() {
-    const m = {};
-    profile.slots.passives.forEach((s) => { if (s) m[s.id] = s.lv; });
-    return m;
-  }
-
-  function openDraftScreen(won, reasonText) {
+  function openDraftScreen(msg) {
     clearTransientTimers();
     draftVfx.resetEffects();
     draftCardArena.classList.remove('has-picked');
@@ -1314,27 +1314,25 @@ function markGuideDone() {
     draftCountdownFill.style.width = '100%';
     Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
 
-    const ownedLevels = getOwnedLevelsMap();
-    const res = rollDraft({
-      cardsConfig: cardsCfg,
-      dropRates: dropRatesCfg,
-      context: {
-        won,
-        rankBottomHalf: profile.loseStreak >= 1,
-        loseStreak: profile.loseStreak,
-        winStreak: profile.winStreak,
-        roundsSinceSsr: profile.roundsSinceSsr,
-        ownedLevels,
-        maxCardLevel: rulesCfg.roguelike.max_card_level
-      }
+    const serverOptions = Array.isArray(msg.draft_options) ? msg.draft_options : [];
+    const mergedCards = serverOptions.map((opt) => {
+      const full = cardById[opt.id] || {};
+      return {
+        ...full,
+        ...opt,
+        icon_id: full.icon_id || opt.id,
+        mini_kb_fx: full.mini_kb_fx || 'green',
+        mini_kb_keys: full.mini_kb_keys || ['F', 'J']
+      };
     });
 
-    const hasSsr = res.cards.some((c) => c.tier === 'SSR');
-    profile.roundsSinceSsr = hasSsr ? 0 : profile.roundsSinceSsr + 1;
-    saveProfile(profile);
+    const won = Boolean(msg.won);
+    const reasonLabel = msg.reason === 'caught'
+      ? (won ? '抓捕成功！' : '被警察追上了')
+      : (won ? '成功逃脱！' : '小偷溜走了');
 
-    draftState.cards = res.cards;
-    draftBanner.textContent = won ? `${reasonText} · 3选1` : `败者复仇 · 2选1`;
+    draftState.cards = mergedCards;
+    draftBanner.textContent = won ? `${reasonLabel} · 3选1` : '败者复仇 · 2选1';
     draftBanner.style.background = won ? '#FACC15' : '#DDD6FE';
     renderDraftSlots(false);
 
@@ -1346,12 +1344,14 @@ function markGuideDone() {
     requestAnimationFrame(() => {
       draftVfx.resize();
       const entries = draftState.cards.map((card, idx) => {
-        const style = themeCfg.card_tiers[card.tier];
-        const ownedLv = ownedLevels[card.id] || 0;
-        const slotTag = ownedLv > 0 ? `升Lv${ownedLv + 1}` : (card.slot_type === 'passive' ? '被动' : '主动');
+        const style = themeCfg.card_tiers[card.tier] || themeCfg.card_tiers.A;
+        const nextLv = Number(card.next_level || 1);
+        const slotTag = card.slot_type === 'passive' && nextLv > 1
+          ? `升Lv${nextLv}`
+          : (card.slot_type === 'passive' ? '被动' : '主动');
 
         const wrap = document.createElement('div');
-        wrap.className = `card-wrap rarity-${card.tier.toLowerCase()}`;
+        wrap.className = `card-wrap rarity-${String(card.tier || 'A').toLowerCase()}`;
         wrap.innerHTML = `
           <div class="card-charge-box">
             <div class="card-inner">
@@ -1364,13 +1364,13 @@ function markGuideDone() {
                 <div class="card-front-body" style="background:${style.cardBg}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                     <span style="padding:2px 5px;border-radius:4px;font-size:10.5px;font-weight:900;background:${style.badgeBg};color:${style.badgeFg};">${style.tag}</span>
-                    <span style="padding:2px 5px;border-radius:4px;border:1.5px solid #18181B;font-size:10.5px;font-weight:800;background:${ownedLv > 0 ? '#86EFAC' : '#FFFFFF'};">${slotTag}</span>
+                    <span style="padding:2px 5px;border-radius:4px;border:1.5px solid #18181B;font-size:10.5px;font-weight:800;background:${nextLv > 1 ? '#86EFAC' : '#FFFFFF'};">${slotTag}</span>
                   </div>
                   <div style="display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;">
                     ${cardSvgIcon(card.icon_id)}
-                    <div style="font-size:12px;font-weight:900;">${card.name}</div>
+                    <div style="font-size:12px;font-weight:900;">${escapeHtml(card.name)}</div>
                   </div>
-                  <div style="background:rgba(255,255,255,0.82);border:1px solid rgba(24,24,27,0.2);border-radius:5px;padding:3px;font-size:10.5px;font-weight:600;text-align:center;line-height:1.2;">${card.desc}</div>
+                  <div style="background:rgba(255,255,255,0.82);border:1px solid rgba(24,24,27,0.2);border-radius:5px;padding:3px;font-size:10.5px;font-weight:600;text-align:center;line-height:1.2;">${escapeHtml(card.desc)}</div>
                 </div>
                 <div class="card-shimmer"></div>
               </div>
@@ -1382,7 +1382,8 @@ function markGuideDone() {
         return { wrap, card };
       });
 
-      draftStatusText.textContent = `防误触锁 ${rulesCfg.roguelike.draft_anti_misclick_ms}ms...`;
+      const antiMs = rulesCfg.roguelike?.draft_anti_misclick_ms || 350;
+      draftStatusText.textContent = `防误触锁 ${antiMs}ms...`;
       draftVfx.triggerSpinSlamEntry(entries, {
         isCurrentGen: () => myGen === draftState.gen,
         registerTimer: addTimer
@@ -1394,7 +1395,7 @@ function markGuideDone() {
         if (draftState.pickedIdx === -1) {
           draftStatusText.textContent = '点击选择 1 张强化卡';
         }
-      }, rulesCfg.roguelike.draft_anti_misclick_ms);
+      }, antiMs);
     });
   }
 
@@ -1436,6 +1437,7 @@ function markGuideDone() {
     draftState.pickedIdx = idx;
     applyDraftSpotlight(idx, card, { persist: false });
 
+    let replaceId = null;
     let targetDomIdx = 4;
     let label = '已装入';
     if (card.slot_type === 'passive') {
@@ -1446,56 +1448,55 @@ function markGuideDone() {
         label = `已升 Lv.${profile.slots.passives[ownedIdx].lv}`;
       } else {
         const emptyIdx = forcedIdx >= 0 ? forcedIdx : profile.slots.passives.findIndex((s) => s === null);
-        targetDomIdx = emptyIdx;
-        profile.slots.passives[emptyIdx] = { id: card.id, lv: 1 };
+        targetDomIdx = Math.max(0, emptyIdx);
+        if (profile.slots.passives[targetDomIdx]) {
+          replaceId = profile.slots.passives[targetDomIdx].id;
+        }
+        profile.slots.passives[targetDomIdx] = { id: card.id, lv: 1 };
       }
     } else {
       profile.slots.active = { id: card.id, lv: 1 };
     }
     saveProfile(profile);
     renderLobbyDeck();
+    sendWs({ type: 'draft_pick', card_id: card.id, replace_id: replaceId });
 
     const pills = draftSlotDock.querySelectorAll('.slot-pill');
     draftVfx.flyCardToSlot(wrap, pills[targetDomIdx], card, () => {
       renderDraftSlots(false);
       Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
-      const targets = card.mini_kb_keys === 'ALL' ? Object.keys(draftState.keyEls) : card.mini_kb_keys;
+      const targets = card.mini_kb_keys === 'ALL' ? Object.keys(draftState.keyEls) : (card.mini_kb_keys || []);
       targets.forEach((k, i) => {
         if (draftState.keyEls[k]) {
-          addTimer(() => draftState.keyEls[k].classList.add('fx-' + card.mini_kb_fx), i * 14);
+          addTimer(() => draftState.keyEls[k].classList.add('fx-' + (card.mini_kb_fx || 'green')), i * 14);
         }
       });
       draftStatusText.textContent = `${label} [${card.name}]`;
-
-      // 若胜出后有场边观众预约踢馆，弹出带对方排名的 5s 接战弹窗
-      if (profile.winStreak >= 1) {
-        addTimer(() => {
-          if (currentView === 'draft') {
-            const challenger = botEco.pickChallenger(match.oppBotId);
-            if (challenger) openIncomingChallengeModal(challenger);
-          }
-        }, 700);
-      }
     });
   }
 
   btnDraftSkip.addEventListener('click', () => {
     if (!draftState.canPick || draftState.pickedIdx !== -1) return;
     draftState.pickedIdx = -2;
-    profile.score += 15;
-    saveProfile(profile);
+    sendWs({ type: 'draft_pick', card_id: 'skip' });
     Array.from(draftCardGrid.children).forEach((el) => el.classList.add('is-dimmed'));
-    draftStatusText.textContent = '已跳过抽卡（+15 积分）';
+    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score || 15;
+    draftStatusText.textContent = `已跳过抽卡（+${bonus} 积分）`;
   });
 
   btnDraftRematch.addEventListener('click', startQuickMatchmaking);
-  btnDraftLobby.addEventListener('click', () => showView('lobby'));
+  btnDraftLobby.addEventListener('click', () => {
+    if (draftState.pickedIdx === -1) {
+      sendWs({ type: 'draft_pick', card_id: 'skip' });
+    }
+    showView('lobby');
+  });
 
   // ------------------------------------------------------------------
-  // 收到场边踢馆邀请弹窗（5秒倒计时 + 对手当前排名）
+  // 收到约战 / 场边踢馆邀请弹窗（服务端下发）
   // ------------------------------------------------------------------
   let challengeCountdownId = null;
-  let activeChallenger = null;
+  let activeChallengerId = null;
 
   function closeIncomingChallengeModal() {
     if (challengeCountdownId) {
@@ -1505,25 +1506,24 @@ function markGuideDone() {
     modalChallenge.classList.add('is-hidden');
   }
 
-  function openIncomingChallengeModal(challenger) {
-    if (!ensureNickname()) return;
+  function openIncomingChallengeModal(msg) {
     closeIncomingChallengeModal();
-    activeChallenger = challenger;
-    challengeBadge.textContent = '场边踢馆邀请';
-    challengerRankEl.textContent = `#${challenger.rank}`;
-    challengerNameEl.textContent = challenger.name;
-    challengerStatsEl.textContent = `当前第 ${challenger.rank} 名 · ${challenger.streak} 连胜`;
-    challengeDescEl.textContent = '正在观战席向你发起 20 秒厚德大道 1v1 踢馆';
+    activeChallengerId = msg.challenger_id;
+    const timeoutMs = (Number(msg.timeout_sec) || 5) * 1000;
+    challengeBadge.textContent = '收到约战踢馆';
+    challengerRankEl.textContent = `#${msg.challenger_rank || '?'}`;
+    challengerNameEl.textContent = msg.challenger_name || '同学';
+    challengerStatsEl.textContent = `当前第 ${msg.challenger_rank || '?'} 名 · ${msg.challenger_win_streak || 0} 连胜`;
+    challengeDescEl.textContent = '向你发起 20 秒厚德大道 1v1 追逐';
     challengeActionsEl.classList.remove('is-hidden');
     modalChallenge.classList.remove('is-hidden');
 
-    let leftMs = 5000;
     const startedAt = performance.now();
     challengeCountdownId = setInterval(() => {
       const elapsed = performance.now() - startedAt;
-      leftMs = Math.max(0, 5000 - elapsed);
+      const leftMs = Math.max(0, timeoutMs - elapsed);
       challengeTimerEl.textContent = (leftMs / 1000).toFixed(1) + 's';
-      challengeBarFill.style.width = `${(leftMs / 5000) * 100}%`;
+      challengeBarFill.style.width = `${(leftMs / timeoutMs) * 100}%`;
       if (leftMs <= 0) {
         closeIncomingChallengeModal();
       }
@@ -1531,27 +1531,208 @@ function markGuideDone() {
   }
 
   btnAcceptChallenge.addEventListener('click', () => {
-    const opp = activeChallenger || botEco.pickChallenger(null);
+    const cid = activeChallengerId;
     closeIncomingChallengeModal();
-    if (!opp) return;
-    startMatch({
-      myRole: resolvePlayerRole(),
-      oppBot: opp,
-      oppDisplayName: opp.name
-    });
+    if (!cid) return;
+    if (!ensureNickname()) return;
+    sendWs({ type: 'accept_challenge', challenger_id: cid });
   });
 
   btnDeclineChallenge.addEventListener('click', () => {
+    const cid = activeChallengerId;
     closeIncomingChallengeModal();
-  });
-
-  btnSimChallenge.addEventListener('click', () => {
-    const challenger = botEco.pickChallenger(null);
-    if (challenger) openIncomingChallengeModal(challenger);
+    if (cid) sendWs({ type: 'decline_challenge', challenger_id: cid });
   });
 
   // ------------------------------------------------------------------
-  // 初始化 & 全局主动画循环
+  // 服务端消息分发中心
+  // ------------------------------------------------------------------
+  function handleServerMessage(msg) {
+    if (!msg || !msg.type) return;
+    const now = performance.now();
+
+    switch (msg.type) {
+      case 'joined':
+        profile.score = Number(msg.score ?? profile.score);
+        profile.wins = Number(msg.wins ?? profile.wins);
+        profile.losses = Number(msg.losses ?? profile.losses);
+        profile.winStreak = Number(msg.win_streak ?? profile.winStreak);
+        profile.rank = Number(msg.rank ?? 0);
+        syncSlotsFromServer(msg.passives, msg.active_card);
+        updateRankBadge();
+        break;
+
+      case 'deck_sync':
+        syncSlotsFromServer(msg.passives, msg.active_card);
+        break;
+
+      case 'lobby_snapshot':
+        wsState.onlineCount = Number(msg.online ?? 0);
+        wsState.activeRoomsCount = Number(msg.active_rooms ?? 0);
+        wsState.leaderboard = Array.isArray(msg.leaderboard) ? msg.leaderboard : [];
+        wsState.rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
+        updateWsBadges();
+        renderLeaderboard(false);
+        break;
+
+      case 'match_found':
+        spectateState.active = false;
+        if (currentView === 'matching') {
+          matchingBadge.textContent = msg.opponent_is_ghost ? '接入幽灵' : '匹配成功';
+          matchingTitle.textContent = msg.opponent_is_ghost ? '已为你匹配幽灵分身' : '已锁定在线对手';
+          matchingSub.textContent = '立刻进入 20 秒厚德大道 1v1...';
+          matchingVsBox.classList.remove('is-hidden');
+          vsPoliceName.textContent = msg.police_name || '警察';
+          vsThiefName.textContent = msg.thief_name || '小偷';
+          addTimer(() => beginLiveMatch(msg), 550);
+        } else {
+          beginLiveMatch(msg);
+        }
+        break;
+
+      case 'room_sync':
+        spectateState.active = false;
+        syncSlotsFromServer(msg.passives, msg.active_card);
+        beginLiveMatch(msg);
+        break;
+
+      case 'room_tick':
+        if (match.active && msg.room_id === match.roomId) {
+          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
+          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+          match.remainSec = Number(msg.remain_sec ?? match.remainSec);
+          match.oppKeyBubble = match.myRole === 'police'
+            ? String(msg.thief_key || '').toUpperCase()
+            : String(msg.police_key || '').toUpperCase();
+        } else if (spectateState.active && msg.room_id === spectateState.roomId) {
+          spectateState.targetPoliceS = metersToS(msg.police_pos, spectateState.trackLength);
+          spectateState.targetThiefS = metersToS(msg.thief_pos, spectateState.trackLength);
+          spectateState.remainSec = Number(msg.remain_sec ?? spectateState.remainSec);
+          spectateState.policeKey = String(msg.police_key || '').toUpperCase();
+          spectateState.thiefKey = String(msg.thief_key || '').toUpperCase();
+          if (msg.shared_fever) spectateState.fxMode = 'fever';
+          else if (msg.police_debuff === 'banana_peel' || msg.thief_debuff === 'banana_peel') spectateState.fxMode = 'banana';
+          else spectateState.fxMode = 'normal';
+        }
+        break;
+
+      case 'word_event':
+        if (match.active && msg.room_id === match.roomId) {
+          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
+          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+        }
+        break;
+
+      case 'chaos_event':
+        if (match.active && msg.room_id === match.roomId) {
+          applyServerChaosEvent(msg, now);
+        } else if (spectateState.active && msg.room_id === spectateState.roomId) {
+          spectateBanner.textContent = `${msg.by === 'police' ? '警察' : '小偷'} 释放了干扰道具!`;
+          spectateBanner.classList.remove('is-hidden');
+        }
+        break;
+
+      case 'match_end':
+        match.active = false;
+        match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
+        match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+        if (msg.won) {
+          profile.wins += 1;
+          profile.winStreak = Number(msg.win_streak ?? profile.winStreak + 1);
+          profile.loseStreak = 0;
+        } else {
+          profile.losses += 1;
+          profile.loseStreak += 1;
+          profile.winStreak = 0;
+        }
+        profile.score = Number(msg.score ?? profile.score);
+        profile.rank = Number(msg.rank ?? profile.rank);
+        saveProfile(profile);
+        updateRankBadge();
+
+        if (msg.reason === 'forfeit') {
+          showView('lobby');
+          break;
+        }
+        matchResultBanner.textContent = msg.reason === 'caught'
+          ? (msg.won ? '抓捕成功！' : '被警察追上了')
+          : (msg.won ? '成功逃脱！' : '小偷溜走了');
+        matchResultBanner.classList.remove('is-hidden');
+        addTimer(() => openDraftScreen(msg), 800);
+        break;
+
+      case 'draft_confirmed':
+        profile.score = Number(msg.score ?? profile.score);
+        syncSlotsFromServer(msg.passives, msg.active_card);
+        updateRankBadge();
+        break;
+
+      case 'spectate_joined':
+        clearTransientTimers();
+        spectateState.active = true;
+        spectateState.roomId = msg.room_id;
+        spectateState.queued = false;
+        spectateState.queuePos = 0;
+        spectateState.trackLength = Number(msg.track_length || 80);
+        spectateState.policeName = msg.police_name || '警察';
+        spectateState.thiefName = msg.thief_name || '小偷';
+        spectateState.policeS = 0.08;
+        spectateState.thiefS = 0.1875;
+        spectateState.targetPoliceS = 0.08;
+        spectateState.targetThiefS = 0.1875;
+        spectateTitle.textContent = `#${msg.police_rank} ${spectateState.policeName}(警) vs #${msg.thief_rank} ${spectateState.thiefName}(匪)`;
+        specPoliceInfo.textContent = `#${msg.police_rank} ${spectateState.policeName} · ${msg.police_streak}连胜`;
+        specThiefInfo.textContent = `#${msg.thief_rank} ${spectateState.thiefName} · ${msg.thief_streak}连胜`;
+        spectateBanner.classList.add('is-hidden');
+        renderSpectateQueueUi();
+        showView('spectate');
+        break;
+
+      case 'challenge_queued':
+        spectateState.queued = true;
+        spectateState.queuePos = Number(msg.position || 1);
+        renderSpectateQueueUi();
+        break;
+
+      case 'spectate_end':
+        if (spectateState.active && msg.room_id === spectateState.roomId) {
+          spectateBanner.textContent = '本局已结束，胜者正在 3D 抽卡选牌...';
+          spectateBanner.classList.remove('is-hidden');
+          if (!spectateState.queued) {
+            addTimer(() => {
+              if (currentView === 'spectate') {
+                spectateState.active = false;
+                showView('lobby');
+              }
+            }, 2400);
+          }
+        }
+        break;
+
+      case 'incoming_challenge':
+        openIncomingChallengeModal(msg);
+        break;
+
+      case 'challenge_declined':
+        if (currentView === 'matching') {
+          matchingBadge.textContent = '对方婉拒';
+          matchingTitle.textContent = `${msg.by || '对手'} 暂未接战`;
+          matchingSub.textContent = '可返回大厅挑选其他同学或点立刻开追';
+        }
+        break;
+
+      case 'challenge_error':
+        if (currentView === 'matching') {
+          matchingBadge.textContent = '约战提示';
+          matchingTitle.textContent = msg.message || '对方当前无法接战';
+          matchingSub.textContent = '请返回大厅挑选其他对手';
+        }
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 初始化 & 全局动画循环
   // ------------------------------------------------------------------
   syncRoleButtons();
   updateRankBadge();
@@ -1559,7 +1740,9 @@ function markGuideDone() {
   renderLeaderboard(true);
   buildMatchKeyboard();
   buildDraftMiniKb();
+  updateWsBadges();
   resizeActiveCanvases();
+  connectWs();
 
   if (!hasGuideDone()) {
     openGuide();
@@ -1574,11 +1757,8 @@ function markGuideDone() {
     lastTs = now;
     const timeSec = (now - startTs) / 1000;
 
-    botEco.tick(now, dt);
-
     if (currentView === 'lobby') {
       lobbyRenderer.render({ viewMode: 'lobby' }, timeSec, dt);
-      renderLeaderboard(false);
     } else if (currentView === 'spectate') {
       stepSpectate(dt, timeSec);
     } else if (currentView === 'match') {

@@ -422,16 +422,37 @@ body {
   color: var(--ink);
 }
 
-.sim-btn {
-  padding: 3px 7px;
-  border-radius: 6px;
+.ws-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
   border: 1.5px solid var(--ink);
-  background: #dbeafe;
-  color: #1e3a8a;
+  background: #fef3c7;
+  color: #92400e;
   font-size: 10.5px;
   font-weight: 800;
-  cursor: pointer;
   white-space: nowrap;
+}
+
+.ws-status-pill.is-online {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.ws-status-pill.is-offline {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.board-empty {
+  padding: 18px 12px;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(24, 24, 27, 0.28);
+  background: rgba(255, 255, 255, 0.72);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 .board-list {

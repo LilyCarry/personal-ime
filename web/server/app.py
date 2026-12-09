@@ -156,6 +156,10 @@ def create_app(
     async def get_arena_stats() -> dict[str, Any]:
         return arena_hub.get_stats()
 
+    @app.get("/api/arena/public-config")
+    async def get_arena_public_config() -> dict[str, Any]:
+        return {"rules": arena_hub.rules, "cards": arena_hub.cards}
+
     @app.websocket("/ws/arena")
     async def ws_arena_player(websocket: WebSocket) -> None:
         await arena_hub.handle_player_ws(websocket)

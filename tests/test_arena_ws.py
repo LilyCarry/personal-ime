@@ -122,3 +122,59 @@ def test_server_roll_draft_rules_and_rubber_banding() -> None:
     assert len(loser_opts) == 2
     assert len({c["id"] for c in loser_opts}) == 2
     assert any(c["tier"] in ("S", "SS", "SSR") for c in loser_opts)
+
+
+def test_arena_guest_join_bot_challenge_and_public_config(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "challenge.db")
+
+    with TestClient(app) as client:
+        pub = client.get("/api/arena/public-config")
+        assert pub.status_code == 200
+        pub_data = pub.json()
+        assert "rules" in pub_data and len(pub_data["cards"]) == 14
+
+        bot_resp = client.post(
+            "/api/arena/admin/bots",
+            headers={"X-Admin-Token": "test-secret"},
+            json={"nickname": "Hydrogen", "role_pref": "thief", "skill_cps": 6.0},
+        )
+        assert bot_resp.status_code == 200
+        bot_id = bot_resp.json()["created"][0]["bot_id"]
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_guest,
+            client.websocket_connect("/ws/arena") as ws_p1,
+            client.websocket_connect("/ws/arena") as ws_p2,
+        ):
+            # Unnamed guest gets lobby_snapshot with only named entries (Hydrogen bot)
+            ws_guest.send_json({"type": "join", "player_id": "p_guest", "nickname": ""})
+            joined_g = _recv_until_type(ws_guest, {"joined"})
+            assert joined_g["nickname"] == ""
+            snap = _recv_until_type(ws_guest, {"lobby_snapshot"})
+            names = [row["nickname"] for row in snap["leaderboard"]]
+            assert "Hydrogen" in names
+            assert all(row["player_id"] != "p_guest" for row in snap["leaderboard"])
+
+            # Direct challenge to admin bot immediately starts a match
+            ws_p1.send_json({"type": "join", "player_id": "p_one", "nickname": "One", "role_pref": "police"})
+            _recv_until_type(ws_p1, {"joined"})
+            ws_p1.send_json({"type": "challenge", "target_id": bot_id})
+            bot_match = _recv_until_type(ws_p1, {"match_found"})
+            assert bot_match["opponent_name"] == "Hydrogen"
+
+            # Direct challenge between two humans: incoming_challenge -> accept_challenge
+            ws_p1.send_json({"type": "quit_match"})
+            _recv_until_type(ws_p1, {"match_end"})
+            ws_p2.send_json({"type": "join", "player_id": "p_two", "nickname": "Two", "role_pref": "thief"})
+            _recv_until_type(ws_p2, {"joined"})
+
+            ws_p1.send_json({"type": "challenge", "target_id": "p_two"})
+            inc = _recv_until_type(ws_p2, {"incoming_challenge"})
+            assert inc["challenger_id"] == "p_one"
+            assert inc["challenger_name"] == "One"
+
+            ws_p2.send_json({"type": "accept_challenge", "challenger_id": "p_one"})
+            m1 = _recv_until_type(ws_p1, {"match_found"})
+            m2 = _recv_until_type(ws_p2, {"match_found"})
+            assert m1["room_id"] == m2["room_id"]

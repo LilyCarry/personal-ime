@@ -185,9 +185,31 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   return 0.08 + ratio * Math.max(0.1, finishS - 0.08);
 }
 
+function resolveEndpoints(epCfg) {
+  const params = new URLSearchParams(location.search);
+  const override = (params.get('api') || '').trim();
+  if (override === 'same') {
+    return { apiOrigin: '', wsOrigin: '' };
+  }
+  if (/^https?:\/\//i.test(override)) {
+    const cleanApi = override.replace(/\/+$/, '');
+    return { apiOrigin: cleanApi, wsOrigin: cleanApi.replace(/^http/i, 'ws') };
+  }
+  if (['localhost', '127.0.0.1', '47.122.111.202'].includes(location.hostname)) {
+    return { apiOrigin: '', wsOrigin: '' };
+  }
+  const apiOrigin = String(epCfg?.api_origin || '').trim().replace(/\/+$/, '');
+  const rawWs = String(epCfg?.ws_origin || '').trim().replace(/\/+$/, '');
+  const wsOrigin = rawWs || (apiOrigin ? apiOrigin.replace(/^http/i, 'ws') : '');
+  return { apiOrigin, wsOrigin };
+}
+
 (async function bootstrap() {
+  const epCfg = await loadJson('/static/arena/config/endpoints.json?v=1').catch(() => ({}));
+  const { apiOrigin, wsOrigin } = resolveEndpoints(epCfg);
+
   const [publicCfgRes, mapCfg, themeCfg] = await Promise.all([
-    loadJson('/api/arena/public-config').catch(async () => {
+    loadJson(`${apiOrigin}/api/arena/public-config`).catch(async () => {
       const [rules, cardsObj] = await Promise.all([
         loadJson('/static/arena/config/rules.json'),
         loadJson('/static/arena/config/cards.json')
@@ -462,7 +484,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       return;
     }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/arena`);
+    const wsBase = wsOrigin || `${proto}//${location.host}`;
+    const ws = new WebSocket(`${wsBase}/ws/arena`);
     wsState.ws = ws;
 
     ws.addEventListener('open', () => {

@@ -10,6 +10,34 @@ const BOT_PRESETS = {
 
 const TIERS = ["A", "S", "SS", "SSR"];
 
+let apiOrigin = "";
+
+async function loadEndpoints() {
+  const params = new URLSearchParams(location.search);
+  const override = (params.get("api") || "").trim();
+  if (override === "same") {
+    apiOrigin = "";
+    return;
+  }
+  if (/^https?:\/\//i.test(override)) {
+    apiOrigin = override.replace(/\/+$/, "");
+    return;
+  }
+  if (["localhost", "127.0.0.1", "47.122.111.202"].includes(location.hostname)) {
+    apiOrigin = "";
+    return;
+  }
+  try {
+    const res = await fetch("/static/arena/config/endpoints.json?v=1");
+    if (res.ok) {
+      const cfg = await res.json();
+      apiOrigin = String(cfg?.api_origin || "").trim().replace(/\/+$/, "");
+    }
+  } catch {
+    apiOrigin = "";
+  }
+}
+
 const state = {
   token: "",
   activeTab: "bots",
@@ -78,7 +106,8 @@ async function apiFetch(path, options = {}) {
     headers["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(path, {
+  const url = path.startsWith("/") ? `${apiOrigin}${path}` : path;
+  const response = await fetch(url, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -1322,8 +1351,9 @@ function bindEvents() {
   });
 }
 
-function init() {
+async function init() {
   bindEvents();
+  await loadEndpoints();
   const savedToken = sessionStorage.getItem(TOKEN_STORAGE_KEY);
   if (savedToken) {
     verifyAndLogin(savedToken, { fromStorage: true });

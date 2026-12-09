@@ -9,14 +9,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "zone_left",
-      "desc": "S/D/F/G 左手区开启邻键容错绿区",
+      "desc": "左手区大范围绿键容错并大幅提速",
       "weight": 100,
       "mini_kb_fx": "green",
       "mini_kb_keys": ["S", "D", "F", "G"],
       "levels": {
-        "1": { "speed_bonus": 0.06, "zone": "left_core", "hitbox_bonus_px": 2 },
-        "2": { "speed_bonus": 0.11, "zone": "left_wide", "hitbox_bonus_px": 4 },
-        "3": { "speed_bonus": 0.16, "zone": "left_full", "hitbox_bonus_px": 6 }
+        "1": { "speed_bonus": 0.12, "zone": "left_core", "hitbox_bonus_px": 3 },
+        "2": { "speed_bonus": 0.22, "zone": "left_wide", "hitbox_bonus_px": 5 },
+        "3": { "speed_bonus": 0.34, "zone": "left_full", "hitbox_bonus_px": 8 }
       }
     },
     {
@@ -27,14 +27,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "zone_right",
-      "desc": "H/J/K/L 右手区开启邻键容错绿区",
+      "desc": "右手区大范围绿键容错并大幅提速",
       "weight": 100,
       "mini_kb_fx": "green",
       "mini_kb_keys": ["H", "J", "K", "L"],
       "levels": {
-        "1": { "speed_bonus": 0.06, "zone": "right_core", "hitbox_bonus_px": 2 },
-        "2": { "speed_bonus": 0.11, "zone": "right_wide", "hitbox_bonus_px": 4 },
-        "3": { "speed_bonus": 0.16, "zone": "right_full", "hitbox_bonus_px": 6 }
+        "1": { "speed_bonus": 0.12, "zone": "right_core", "hitbox_bonus_px": 3 },
+        "2": { "speed_bonus": 0.22, "zone": "right_wide", "hitbox_bonus_px": 5 },
+        "3": { "speed_bonus": 0.34, "zone": "right_full", "hitbox_bonus_px": 8 }
       }
     },
     {
@@ -45,14 +45,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "zone_vowels",
-      "desc": "E/I/O/U 韵母高频键允许邻键纠偏",
+      "desc": "全部元音及邻键开启绿区并强力提速",
       "weight": 95,
       "mini_kb_fx": "green",
-      "mini_kb_keys": ["E", "U", "I", "O"],
+      "mini_kb_keys": ["A", "E", "I", "O", "U"],
       "levels": {
-        "1": { "speed_bonus": 0.06, "magnet_px": 2 },
-        "2": { "speed_bonus": 0.12, "magnet_px": 4 },
-        "3": { "speed_bonus": 0.18, "magnet_px": 6 }
+        "1": { "speed_bonus": 0.14, "magnet_px": 3 },
+        "2": { "speed_bonus": 0.25, "magnet_px": 6 },
+        "3": { "speed_bonus": 0.38, "magnet_px": 9 }
       }
     },
     {
@@ -63,14 +63,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "fuzzy_pinyin",
-      "desc": "z/c/s 与 zh/ch/sh 及前后鼻音容错",
+      "desc": "模糊音免罚直通并额外加快充能",
       "weight": 95,
       "mini_kb_fx": "blue",
       "mini_kb_keys": ["Z", "C", "S", "H", "N", "G"],
       "levels": {
-        "1": { "speed_bonus": 0.05, "allow_zh_ch_sh": true, "allow_ng": false },
-        "2": { "speed_bonus": 0.10, "allow_zh_ch_sh": true, "allow_ng": true },
-        "3": { "speed_bonus": 0.16, "allow_zh_ch_sh": true, "allow_ng": true, "allow_l_n": true }
+        "1": { "speed_bonus": 0.12, "allow_zh_ch_sh": true, "allow_ng": false },
+        "2": { "speed_bonus": 0.24, "allow_zh_ch_sh": true, "allow_ng": true },
+        "3": { "speed_bonus": 0.36, "allow_zh_ch_sh": true, "allow_ng": true, "allow_l_n": true }
       }
     },
     {
@@ -81,14 +81,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "debounce_shield",
-      "desc": "免疫坏键盘双击要求并吸收错按连击",
+      "desc": "免疫坏键盘并自动把错按转成有效推进",
       "weight": 85,
       "mini_kb_fx": "blue",
       "mini_kb_keys": ["D", "F", "J", "K"],
       "levels": {
-        "1": { "speed_bonus": 0.04, "ignore_faulty_key": true, "miss_shield_charges": 1 },
-        "2": { "speed_bonus": 0.08, "ignore_faulty_key": true, "miss_shield_charges": 2 },
-        "3": { "speed_bonus": 0.12, "ignore_faulty_key": true, "miss_shield_charges": 3 }
+        "1": { "speed_bonus": 0.10, "ignore_faulty_key": true, "miss_shield_charges": 2 },
+        "2": { "speed_bonus": 0.20, "ignore_faulty_key": true, "miss_shield_charges": 4 },
+        "3": { "speed_bonus": 0.30, "ignore_faulty_key": true, "miss_shield_charges": 6 }
       }
     },
     {
@@ -99,14 +99,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "forgive_vowel",
-      "desc": "简拼省打或习惯性多打韵母均算有效",
+      "desc": "只敲声母直接整音节简拼飞跃",
       "weight": 100,
       "mini_kb_fx": "mint",
       "mini_kb_keys": ["A", "E", "I", "O", "U"],
       "levels": {
-        "1": { "speed_bonus": 0.10, "shortcut_chars": 1 },
-        "2": { "speed_bonus": 0.16, "shortcut_chars": 2 },
-        "3": { "speed_bonus": 0.22, "shortcut_chars": 3 }
+        "1": { "speed_bonus": 0.18, "shortcut_chars": 1 },
+        "2": { "speed_bonus": 0.30, "shortcut_chars": 2 },
+        "3": { "speed_bonus": 0.45, "shortcut_chars": 3 }
       }
     },
     {
@@ -117,14 +117,14 @@
       "slot_type": "passive",
       "category": "ime_assist",
       "icon_id": "auto_complete",
-      "desc": "整词输到阈值后读条自动补全收尾",
+      "desc": "输入极短前缀即极速自动补全整词前冲",
       "weight": 95,
       "mini_kb_fx": "green",
       "mini_kb_keys": ["Q", "W", "E", "R", "T", "Y"],
       "levels": {
-        "1": { "speed_bonus": 0.10, "trigger_ratio": 0.65, "complete_ms": 650 },
-        "2": { "speed_bonus": 0.16, "trigger_ratio": 0.55, "complete_ms": 480 },
-        "3": { "speed_bonus": 0.22, "trigger_ratio": 0.45, "complete_ms": 340 }
+        "1": { "speed_bonus": 0.18, "trigger_ratio": 0.50, "complete_ms": 420 },
+        "2": { "speed_bonus": 0.30, "trigger_ratio": 0.38, "complete_ms": 280 },
+        "3": { "speed_bonus": 0.45, "trigger_ratio": 0.25, "complete_ms": 160 }
       }
     },
     {
@@ -135,12 +135,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "banana_peel",
-      "desc": "在厚德大道盲区丢出香蕉皮滑倒对手 1.2s",
+      "desc": "丢出超大香蕉皮击退 1.8m 并猛滑 2.5s",
       "weight": 110,
       "mini_kb_fx": "banana",
       "mini_kb_keys": ["B", "N", "M"],
       "levels": {
-        "1": { "slip_sec": 1.2, "speed_penalty_pct": 65 }
+        "1": { "slip_sec": 2.5, "speed_penalty_pct": 85, "knockback_m": 1.8 }
       }
     },
     {
@@ -151,12 +151,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "faulty_key",
-      "desc": "标红对手 1 个高频键，需连敲 2 下才触发",
+      "desc": "感染对手整副键盘 5.5s，每键须连敲 2 下",
       "weight": 100,
       "mini_kb_fx": "red",
       "mini_kb_keys": ["E", "I", "N", "G"],
       "levels": {
-        "1": { "duration_sec": 4.0, "required_taps": 2 }
+        "1": { "duration_sec": 5.5, "required_taps": 2 }
       }
     },
     {
@@ -167,12 +167,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "key_swap",
-      "desc": "将对手一组高频邻键物理键帽对调 4s",
+      "desc": "同时打乱对手 3 组高频键帽 6s",
       "weight": 105,
       "mini_kb_fx": "purple",
       "mini_kb_keys": ["D", "F", "J", "K"],
       "levels": {
-        "1": { "duration_sec": 4.0, "pairs_count": 1 }
+        "1": { "duration_sec": 6.0, "pairs_count": 3 }
       }
     },
     {
@@ -183,12 +183,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "dialect_drop",
-      "desc": "给对手下一词强塞难拼词根并减缓节奏",
+      "desc": "向对手空投超长绕口令并减速 35% 持续 5s",
       "weight": 95,
       "mini_kb_fx": "purple",
       "mini_kb_keys": ["Z", "H", "C", "N"],
       "levels": {
-        "1": { "word_count": 1, "extra_syllables": 2 }
+        "1": { "duration_sec": 5.0, "slow_pct": 35, "word_count": 1, "extra_syllables": 4 }
       }
     },
     {
@@ -199,12 +199,12 @@
       "slot_type": "active",
       "category": "ime_assist",
       "icon_id": "ai_instant_word",
-      "desc": "召唤模型直接瞬秒当前词条并瞬间前冲",
+      "desc": "AI 瞬秒当前词条并火箭前冲 6.5m",
       "weight": 90,
       "mini_kb_fx": "gold",
       "mini_kb_keys": ["A", "I", "O", "K"],
       "levels": {
-        "1": { "instant_words": 1, "dash_meters": 2.4 }
+        "1": { "instant_words": 1, "dash_meters": 6.5 }
       }
     },
     {
@@ -215,12 +215,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "blackout_caps",
-      "desc": "抹除对手全部 26 键帽字符 3.5s 并缩窄视野",
+      "desc": "抹除对手全部 26 键帽并减速 30% 持续 5.5s",
       "weight": 100,
       "mini_kb_fx": "blackout",
       "mini_kb_keys": "ALL",
       "levels": {
-        "1": { "duration_sec": 3.5, "spotlight_px": 110 }
+        "1": { "duration_sec": 5.5, "spotlight_px": 92, "slow_pct": 30 }
       }
     },
     {
@@ -231,12 +231,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "shared_fever",
-      "desc": "双方同时盲敲乱打 4s，释放者获得 +25% 推力与 0.4s 抢跑",
+      "desc": "双方盲打 5.5s，释放者先火箭前冲 4m 且推力暴涨",
       "weight": 100,
       "mini_kb_fx": "gold",
       "mini_kb_keys": "ALL",
       "levels": {
-        "1": { "duration_sec": 4.0, "caster_push_bonus": 0.25, "head_start_sec": 0.4 }
+        "1": { "duration_sec": 5.5, "caster_push_bonus": 0.75, "head_start_m": 4.0 }
       }
     }
   ]

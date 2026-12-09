@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
   "match": {
-    "round_duration_sec": 20,
-    "initial_gap_meters": 10,
+    "round_duration_sec": 60,
+    "initial_gap_meters": 14,
     "track_length_meters": 80,
     "catch_threshold_meters": 0,
     "viewport_visible_meters": 12
@@ -25,10 +25,10 @@
     "max_passive_slots": 4,
     "max_active_slots": 1,
     "max_card_level": 3,
-    "speed_multiplier_cap": 1.6,
+    "speed_multiplier_cap": 2.2,
     "draft_anti_misclick_ms": 350,
     "draft_auto_pick_sec": 6,
-    "skip_draft_bonus_score": 15,
+    "skip_draft_bonus_score": 20,
     "bounty_win_streak": 3
   }
 }

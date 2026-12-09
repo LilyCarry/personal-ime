@@ -126,7 +126,7 @@ def test_admin_config_validation_persistence_and_simulator(tmp_path: Path, monke
 
     with TestClient(app) as client:
         cfg = client.get("/api/arena/admin/config", headers=headers).json()
-        assert cfg["rules"]["match"]["round_duration_sec"] == 20
+        assert cfg["rules"]["match"]["round_duration_sec"] == 60
         assert len(cfg["cards"]) == 14
 
         # Invalid drop rates (sum != 100) -> 422
@@ -213,7 +213,7 @@ def test_admin_config_validation_persistence_and_simulator(tmp_path: Path, monke
         # Reset defaults
         rst = client.post("/api/arena/admin/config/reset-defaults", headers=headers, json={"persist": True})
         assert rst.status_code == 200
-        assert rst.json()["rules"]["match"]["round_duration_sec"] == 20
+        assert rst.json()["rules"]["match"]["round_duration_sec"] == 60
 
 
 def test_arena_admin_routes_and_no_unicode_emojis(tmp_path: Path) -> None:

@@ -53,7 +53,23 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     curZoom += (targetZoom - curZoom) * alpha;
   }
 
-  function drawHudOverlay(policeS, thiefS, metersApart, remainSec, leftTag = null, rightTag = null) {
+  function drawMiniCheckeredFlag(ctx, x, y, cols = 2, rows = 3, cell = 3.5) {
+    const w = cols * cell;
+    const h = rows * cell;
+    ctx.save();
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#18181B' : '#FFFFFF';
+        ctx.fillRect(x - w / 2 + c * cell, y - h / 2 + r * cell, cell, cell);
+      }
+    }
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x - w / 2, y - h / 2, w, h);
+    ctx.restore();
+  }
+
+  function drawHudOverlay(policeS, thiefS, metersApart, remainSec, leftTag = null, rightTag = null, finishMeters = null) {
     ctx.save();
     ctx.fillStyle = 'rgba(246, 241, 231, 0.92)';
     ctx.fillRect(0, 0, viewW, 38);
@@ -64,10 +80,19 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.lineTo(viewW, 38);
     ctx.stroke();
 
-    drawTag(ctx, leftTag || ('剩 ' + Math.max(0, remainSec).toFixed(1) + 's'), 46, 19, '#FFFFFF', palette.ink, palette.ink);
+    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
+    const trackLen = Math.max(10, adapter.world.track_meters || 80);
+    const finM = typeof finishMeters === 'number'
+      ? Math.max(0, finishMeters)
+      : Math.max(0, ((finishS - thiefS) / Math.max(0.01, finishS - 0.08)) * trackLen);
 
-    const barX = 98;
-    const barW = Math.max(76, viewW - 208);
+    const leftText = leftTag || (finM <= 15 ? `冲线 ${Math.ceil(finM)}m` : `终点 ${Math.ceil(finM)}m`);
+    const leftBg = finM <= 15 ? '#FEE2E2' : '#FEF3C7';
+    const leftFg = finM <= 15 ? '#B91C1C' : '#92400E';
+    drawTag(ctx, leftText, 46, 19, leftBg, leftFg, palette.ink);
+
+    const barX = 96;
+    const barW = Math.max(64, viewW - 216);
     const barY = 19;
     ctx.fillStyle = '#E7E5E4';
     roundRectPath(ctx, barX, barY - 4, barW, 8, 4);
@@ -76,19 +101,31 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    const px = barX + Math.max(0, Math.min(1, policeS)) * barW;
-    const tx = barX + Math.max(0, Math.min(1, thiefS)) * barW;
+    const norm = (s) => Math.max(0, Math.min(1, (s - 0.08) / Math.max(0.01, finishS - 0.08)));
+    const px = barX + norm(policeS) * barW;
+    const tx = barX + norm(thiefS) * barW;
     ctx.fillStyle = '#3B82F6';
     roundRectPath(ctx, barX, barY - 3, Math.max(4, px - barX), 6, 3);
     ctx.fill();
 
+    drawMiniCheckeredFlag(ctx, barX + barW, barY, 2, 3, 3.6);
     ctx.fillStyle = palette.policeBlue;
     drawCircle(ctx, px, barY, 6, palette.ink);
     ctx.fillStyle = palette.thiefOrange;
     drawCircle(ctx, tx, barY, 6, palette.ink);
 
-    const distBg = metersApart <= 6 ? '#FEF08A' : '#FFFFFF';
-    drawTag(ctx, rightTag || ('距 ' + metersApart.toFixed(1) + 'm'), viewW - 50, 19, distBg, '#C2410C', palette.ink);
+    const lowTime = remainSec <= 10;
+    const rightBg = lowTime ? '#FEE2E2' : (metersApart <= 6 ? '#FEF08A' : '#FFFFFF');
+    const rightFg = lowTime ? '#B91C1C' : '#C2410C';
+    drawTag(
+      ctx,
+      rightTag || `距${metersApart.toFixed(0)}m·${Math.max(0, Math.ceil(remainSec))}s`,
+      viewW - 56,
+      19,
+      rightBg,
+      rightFg,
+      palette.ink
+    );
     ctx.restore();
   }
 
@@ -132,7 +169,8 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
         policeS: state.match.policeS,
         thiefS: state.match.thiefS,
         focusRole: state.match.focusRole || 'police',
-        remainSec: typeof state.match.remainSec === 'number' ? state.match.remainSec : 20,
+        remainSec: typeof state.match.remainSec === 'number' ? state.match.remainSec : 60,
+        finishMeters: typeof state.match.finishMeters === 'number' ? state.match.finishMeters : null,
         policeKey: state.match.policeKey || '',
         thiefKey: state.match.thiefKey || '',
         thiefSlipping: !!state.match.thiefSlipping,
@@ -231,11 +269,22 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       ctx.strokeRect(3, 3, viewW - 6, viewH - 6);
     }
 
-    const metersApart = Math.max(0.0, (m.thiefS - m.policeS) * (world.track_meters || 80));
+    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
+    const trackLen = world.track_meters || 80;
+    const finPt = adapter.sampleAt(finishS);
+    const finScreenX = (finPt.x - cam.x) * curZoom + viewW / 2;
+    const finScreenY = (finPt.y - cam.y) * curZoom + viewH / 2 + 12;
+    const thiefFinishMeters = typeof m.finishMeters === 'number'
+      ? Math.max(0, m.finishMeters)
+      : Math.max(0, ((finishS - m.thiefS) / Math.max(0.01, finishS - 0.08)) * trackLen);
+
+    const metersApart = Math.max(0.0, (m.thiefS - m.policeS) / Math.max(0.01, finishS - 0.08) * trackLen);
     const oppOffscreen =
       oppScreenX < 24 || oppScreenX > viewW - 24 ||
       oppScreenY < 46 || oppScreenY > viewH - 20;
 
+    let oppEdgeY = null;
+    let oppEdgeX = null;
     if (oppOffscreen) {
       const dx = oppScreenX - viewW / 2;
       const dy = oppScreenY - viewH / 2;
@@ -252,6 +301,8 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       const k = Math.min(Math.abs(tX), Math.abs(tY));
       const ix = cx + cos * k;
       const iy = cy + sin * k;
+      oppEdgeX = ix;
+      oppEdgeY = iy;
 
       const oppLabel = (isThiefCam ? '追兵 ' : '目标 ') + metersApart.toFixed(1) + 'm';
       const oppBg = isThiefCam ? palette.policeBlue : palette.thiefOrange;
@@ -272,8 +323,53 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       ctx.restore();
     }
 
+    // Finish line direction indicator (offscreen edge pointer or onscreen finish badge)
+    const finOffscreen =
+      finScreenX < 28 || finScreenX > viewW - 28 ||
+      finScreenY < 46 || finScreenY > viewH - 22;
+    if (finOffscreen) {
+      const dx = finScreenX - viewW / 2;
+      const dy = finScreenY - viewH / 2;
+      const ang = Math.atan2(dy, dx);
+      const marginX = 62;
+      const marginTop = 58;
+      const marginBot = 28;
+      const cx = viewW / 2;
+      const cy = viewH / 2;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const tX = cos !== 0 ? ((cos > 0 ? viewW - marginX : marginX) - cx) / cos : 1e6;
+      const tY = sin !== 0 ? ((sin > 0 ? viewH - marginBot : marginTop) - cy) / sin : 1e6;
+      const k = Math.min(Math.abs(tX), Math.abs(tY));
+      const fx = cx + cos * k;
+      let fy = cy + sin * k;
+      if (oppEdgeX !== null && Math.abs(fx - oppEdgeX) < 96 && Math.abs(fy - oppEdgeY) < 28) {
+        fy = fy > viewH * 0.5 ? fy - 28 : fy + 28;
+      }
+      fy = Math.max(54, Math.min(viewH - 22, fy));
+
+      drawTag(ctx, `终点 ${Math.ceil(thiefFinishMeters)}m`, fx, fy, '#18181B', '#FEF08A', '#FACC15');
+      drawMiniCheckeredFlag(ctx, fx - 44, fy, 2, 2, 4.5);
+      ctx.save();
+      ctx.translate(fx + cos * 44, fy + sin * 18);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = palette.ink;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-4, -6);
+      ctx.lineTo(-4, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      drawTag(ctx, '黑白格终点!', finScreenX, Math.max(54, finScreenY - 40), '#18181B', '#FEF08A', '#FACC15');
+    }
+
     if (m.showHud) {
-      drawHudOverlay(m.policeS, m.thiefS, metersApart, m.remainSec);
+      drawHudOverlay(m.policeS, m.thiefS, metersApart, m.remainSec, null, null, thiefFinishMeters);
     }
   }
 
@@ -332,8 +428,21 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     });
     ctx.restore();
 
-    const metersApart = Math.max(0, (m.thiefS - m.policeS) * (world.track_meters || 80));
-    drawHudOverlay(m.policeS, m.thiefS, metersApart, m.remainSec, '观战 ' + Math.max(0, m.remainSec).toFixed(1) + 's');
+    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
+    const trackLen = world.track_meters || 80;
+    const metersApart = Math.max(0, ((m.thiefS - m.policeS) / Math.max(0.01, finishS - 0.08)) * trackLen);
+    const thiefFinishMeters = typeof m.finishMeters === 'number'
+      ? Math.max(0, m.finishMeters)
+      : Math.max(0, ((finishS - m.thiefS) / Math.max(0.01, finishS - 0.08)) * trackLen);
+    drawHudOverlay(
+      m.policeS,
+      m.thiefS,
+      metersApart,
+      m.remainSec,
+      `观战 距终${Math.ceil(thiefFinishMeters)}m`,
+      null,
+      thiefFinishMeters
+    );
   }
 
   function renderBigScreenView(state, timeSec) {

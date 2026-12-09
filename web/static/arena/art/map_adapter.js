@@ -63,6 +63,10 @@ export function createMapAdapter(mapConfig, themeConfig) {
     sample_count: 400
   };
   const spline = createTrackSpline(mapConfig.spline_control_points || [{ x: 100, y: 360 }, { x: 1500, y: 360 }], world.sample_count || 400);
+  const finishS =
+    mapConfig.landmarks && mapConfig.landmarks.finish_arch && typeof mapConfig.landmarks.finish_arch.spline_s === 'number'
+      ? mapConfig.landmarks.finish_arch.spline_s
+      : 0.94;
   const renderMode = mapConfig.render_mode || (mapConfig.background_image ? 'image' : 'vector');
 
   let bgImage = null;
@@ -104,6 +108,53 @@ export function createMapAdapter(mapConfig, themeConfig) {
       items.push({ type: lm[key].type || key, ...lm[key] });
     });
     return items;
+  }
+
+  function drawCheckeredFinishLine(ctx, timeSec) {
+    const roadHalf = world.road_half_width || 38;
+    const bandW = (roadHalf - 2) * 2;
+    const rows = 8;
+    const cols = 3;
+    const cellH = bandW / rows;
+    const cellW = 7.5;
+    const totalW = cellW * cols;
+
+    // Animated directional chevrons on asphalt guiding toward the finish line
+    const pulse = 0.55 + 0.35 * Math.sin((timeSec || 0) * 5.0);
+    [finishS - 0.042, finishS - 0.022].forEach((sVal) => {
+      if (sVal <= 0.05) return;
+      const apt = spline.sampleAt(sVal);
+      ctx.save();
+      ctx.translate(apt.x, apt.y);
+      ctx.rotate(apt.angle);
+      ctx.strokeStyle = `rgba(250, 204, 21, ${pulse.toFixed(2)})`;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-6, -12);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(-6, 12);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    const finPt = spline.sampleAt(finishS);
+    ctx.save();
+    ctx.translate(finPt.x, finPt.y);
+    ctx.rotate(finPt.angle);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-totalW / 2 - 1.5, -bandW / 2 - 1.5, totalW + 3, bandW + 3);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#18181B' : '#FFFFFF';
+        ctx.fillRect(-totalW / 2 + c * cellW, -bandW / 2 + r * cellH, cellW, cellH);
+      }
+    }
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = 2.4;
+    ctx.strokeRect(-totalW / 2, -bandW / 2, totalW, bandW);
+    ctx.restore();
   }
 
   function drawVectorTerrain(ctx, timeSec) {
@@ -168,6 +219,8 @@ export function createMapAdapter(mapConfig, themeConfig) {
     }
     ctx.restore();
 
+    drawCheckeredFinishLine(ctx, timeSec);
+
     const items = getLandmarkItems();
     const tailItems = [];
     items.forEach((item) => {
@@ -189,7 +242,7 @@ export function createMapAdapter(mapConfig, themeConfig) {
     });
   }
 
-  function drawImageTerrain(ctx) {
+  function drawImageTerrain(ctx, timeSec) {
     ctx.fillStyle = palette.ground;
     ctx.fillRect(-200, -200, world.width + 400, world.height + 400);
 
@@ -207,11 +260,12 @@ export function createMapAdapter(mapConfig, themeConfig) {
       ctx.setLineDash([]);
       ctx.restore();
     }
+    drawCheckeredFinishLine(ctx, timeSec);
   }
 
   function drawTerrain(ctx, timeSec) {
     if (renderMode === 'image') {
-      drawImageTerrain(ctx);
+      drawImageTerrain(ctx, timeSec);
     } else {
       drawVectorTerrain(ctx, timeSec);
     }
@@ -222,6 +276,7 @@ export function createMapAdapter(mapConfig, themeConfig) {
     name: mapConfig.name || 'Track',
     world,
     spline,
+    finishS,
     config: mapConfig,
     sampleAt: (s) => spline.sampleAt(s),
     drawTerrain

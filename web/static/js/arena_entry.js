@@ -1,5 +1,5 @@
-import { createMapAdapter } from '/static/arena/art/map_adapter.js';
-import { createTrackRenderer } from '/static/arena/art/track_renderer.js';
+import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=2';
+import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=2';
 import { cardSvgIcon } from '/static/arena/art/props.js';
 import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
 
@@ -13,9 +13,26 @@ const KB_ROWS = [
 ];
 
 const ZONES = {
-  zone_left: { s: ['a', 'd'], d: ['s', 'f'], f: ['d', 'g'], g: ['f', 'h'] },
-  zone_right: { h: ['g', 'j'], j: ['h', 'k'], k: ['j', 'l'], l: ['k'] },
-  zone_vowels: { e: ['w', 'r'], u: ['y', 'i'], i: ['u', 'o'], o: ['i', 'p'] }
+  zone_left: {
+    a: ['s', 'q', 'z'],
+    s: ['a', 'd', 'w', 'x'],
+    d: ['s', 'f', 'e', 'c'],
+    f: ['d', 'g', 'r', 'v'],
+    g: ['f', 'h', 't', 'b']
+  },
+  zone_right: {
+    h: ['g', 'j', 'y', 'n'],
+    j: ['h', 'k', 'u', 'm'],
+    k: ['j', 'l', 'i'],
+    l: ['k', 'o', 'p']
+  },
+  zone_vowels: {
+    a: ['s', 'q', 'z'],
+    e: ['w', 'r', 'd'],
+    u: ['y', 'i', 'j'],
+    i: ['u', 'o', 'k'],
+    o: ['i', 'p', 'l']
+  }
 };
 
 const WORD_BANK = [
@@ -31,11 +48,15 @@ const WORD_BANK = [
   { hanzi: '快跑别回头', syllables: ['kuai', 'pao', 'bie', 'hui', 'tou'] }
 ];
 
-const SWAP_CANDIDATES = [
+const DIALECT_TONGUE_TWISTER = {
+  hanzi: '红鲤鱼与绿鲤鱼与驴',
+  syllables: ['hong', 'li', 'yu', 'yu', 'lv', 'li', 'yu', 'yu', 'lv']
+};
+
+const SWAP_PAIRS_TRIPLE = [
   ['e', 'r'],
   ['d', 'f'],
-  ['j', 'k'],
-  ['u', 'i']
+  ['j', 'k']
 ];
 
 const GUIDE_SEQUENCE = ['p', 'a', 'o'];
@@ -124,10 +145,10 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function metersToS(meters, trackLen) {
+function metersToS(meters, trackLen, finishS = 0.94) {
   const len = Math.max(10, Number(trackLen) || 80);
   const ratio = clamp(Number(meters || 0) / len, 0, 1);
-  return 0.08 + ratio * 0.86;
+  return 0.08 + ratio * Math.max(0.1, finishS - 0.08);
 }
 
 (async function bootstrap() {
@@ -700,13 +721,14 @@ function metersToS(meters, trackLen) {
     queued: false,
     queuePos: 0,
     trackLength: 80,
+    thiefPosMeters: 14,
     policeName: '警察',
     thiefName: '小偷',
-    policeS: 0.1,
-    thiefS: 0.225,
-    targetPoliceS: 0.1,
-    targetThiefS: 0.225,
-    remainSec: 20,
+    policeS: 0.08,
+    thiefS: 0.23,
+    targetPoliceS: 0.08,
+    targetThiefS: 0.23,
+    remainSec: 60,
     policeKey: '',
     thiefKey: '',
     fxMode: 'normal',
@@ -741,6 +763,7 @@ function metersToS(meters, trackLen) {
         policeS: spectateState.policeS,
         thiefS: spectateState.thiefS,
         remainSec: spectateState.remainSec,
+        finishMeters: Math.max(0, spectateState.trackLength - spectateState.thiefPosMeters),
         policeName: spectateState.policeName,
         thiefName: spectateState.thiefName,
         policeKey: spectateState.policeKey,
@@ -778,12 +801,13 @@ function metersToS(meters, trackLen) {
     myRole: 'police',
     oppName: '对手',
     trackLength: 80,
+    thiefPosMeters: 14,
     oppSlipping: false,
     policeS: 0.08,
-    thiefS: 0.1875,
+    thiefS: 0.23,
     targetPoliceS: 0.08,
-    targetThiefS: 0.1875,
-    remainSec: 20,
+    targetThiefS: 0.23,
+    remainSec: 60,
     wordIdx: 0,
     syllables: [],
     curS: 0,
@@ -792,16 +816,20 @@ function metersToS(meters, trackLen) {
     hits: 0,
     misses: 0,
     charge: 0,
-    maxCharge: 6,
+    maxCharge: 5,
+    shieldCharges: 0,
     feverUntil: 0,
     blackoutUntil: 0,
     swapUntil: 0,
-    swapPair: null,
+    swapPairs: null,
+    faultyUntil: 0,
+    faultyTapKey: '',
     thiefSlipUntil: 0,
     bananaS: null,
     myKeyBubble: '',
     oppKeyBubble: '',
     autoStartAt: 0,
+    autoCompleteMs: 420,
     shakeCur: false,
     lastVisFlags: '',
     keyMap: {}
@@ -843,15 +871,18 @@ function metersToS(meters, trackLen) {
   function getUnlockedNeighborSet(targetKey) {
     const set = new Set();
     ['zone_left', 'zone_right', 'zone_vowels'].forEach((zid) => {
-      if (getPassiveLv(zid) > 0 && ZONES[zid] && ZONES[zid][targetKey]) {
-        ZONES[zid][targetKey].forEach((k) => set.add(k));
+      const lv = getPassiveLv(zid);
+      if (lv > 0 && ZONES[zid] && ZONES[zid][targetKey]) {
+        const list = ZONES[zid][targetKey];
+        const limit = lv >= 2 ? list.length : Math.min(2, list.length);
+        list.slice(0, limit).forEach((k) => set.add(k));
       }
     });
     return set;
   }
 
-  function loadWord(idx) {
-    const w = WORD_BANK[idx % WORD_BANK.length];
+  function loadWord(idx, customWord = null) {
+    const w = customWord || WORD_BANK[idx % WORD_BANK.length];
     match.syllables = w.syllables.slice();
     match.curS = 0;
     match.curC = 0;
@@ -898,17 +929,22 @@ function metersToS(meters, trackLen) {
     const now = performance.now();
     const isFever = now < match.feverUntil;
     const isBlackout = now < match.blackoutUntil;
-    const isSwap = now < match.swapUntil && Array.isArray(match.swapPair);
+    const isSwap = now < match.swapUntil && Array.isArray(match.swapPairs);
+    const isFaulty = now < match.faultyUntil;
     const { target, next } = getTargetAndNext();
     const neighbors = getUnlockedNeighborSet(target);
 
+    const swapMap = {};
+    if (isSwap) {
+      match.swapPairs.forEach(([a, b]) => {
+        swapMap[a] = b;
+        swapMap[b] = a;
+      });
+    }
+
     Object.entries(match.keyMap).forEach(([k, btn]) => {
       btn.classList.remove('is-target', 'is-neighbor', 'is-next', 'is-swap', 'is-blackout', 'is-fever');
-      let label = k.toUpperCase();
-      if (isSwap) {
-        if (k === match.swapPair[0]) label = match.swapPair[1].toUpperCase();
-        if (k === match.swapPair[1]) label = match.swapPair[0].toUpperCase();
-      }
+      const label = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
       btn.textContent = label;
 
       if (isFever) {
@@ -920,7 +956,7 @@ function metersToS(meters, trackLen) {
       } else if (k === next) {
         btn.classList.add('is-next');
       }
-      if (isSwap && (k === match.swapPair[0] || k === match.swapPair[1])) {
+      if (swapMap[k] || (isFaulty && k === target)) {
         btn.classList.add('is-swap');
       }
       if (isBlackout) {
@@ -958,8 +994,16 @@ function metersToS(meters, trackLen) {
       loadWord(match.wordIdx);
       wordCompleted = true;
     } else {
-      if (getPassiveLv('auto_complete') > 0 && curSyl.length >= 3 && match.curC / curSyl.length >= 0.6) {
-        match.autoStartAt = performance.now();
+      const autoLv = getPassiveLv('auto_complete');
+      if (autoLv > 0 && curSyl.length >= 2) {
+        const lvCfg = cardById.auto_complete?.levels?.[String(autoLv)] || {};
+        const trigRatio = Number(lvCfg.trigger_ratio ?? 0.5);
+        match.autoCompleteMs = Number(lvCfg.complete_ms ?? 420);
+        if (match.curC / curSyl.length >= trigRatio) {
+          match.autoStartAt = performance.now();
+        } else {
+          match.autoStartAt = 0;
+        }
       } else {
         match.autoStartAt = 0;
       }
@@ -975,9 +1019,20 @@ function metersToS(meters, trackLen) {
     if (!match.keyMap[letter]) return;
 
     const now = performance.now();
-    if (now < match.swapUntil && Array.isArray(match.swapPair)) {
-      if (letter === match.swapPair[0]) letter = match.swapPair[1];
-      else if (letter === match.swapPair[1]) letter = match.swapPair[0];
+    if (now < match.swapUntil && Array.isArray(match.swapPairs)) {
+      for (const [a, b] of match.swapPairs) {
+        if (letter === a) { letter = b; break; }
+        if (letter === b) { letter = a; break; }
+      }
+    }
+
+    if (now < match.faultyUntil && getPassiveLv('debounce_shield') === 0) {
+      if (match.faultyTapKey !== letter) {
+        match.faultyTapKey = letter;
+        matchToast.textContent = `坏键盘传染中：再敲 1 下 ${letter.toUpperCase()}!`;
+        return;
+      }
+      match.faultyTapKey = '';
     }
 
     const isFever = now < match.feverUntil;
@@ -996,7 +1051,13 @@ function metersToS(meters, trackLen) {
       if (letter === nextCh) fuzzyStep = true;
     }
 
-    const hit = isFever || letter === target || neighbors.has(letter) || skipStep || fuzzyStep;
+    const naturalHit = isFever || letter === target || neighbors.has(letter) || skipStep || fuzzyStep;
+    let shieldAbsorbed = false;
+    if (!naturalHit && match.shieldCharges > 0) {
+      match.shieldCharges -= 1;
+      shieldAbsorbed = true;
+    }
+    const hit = naturalHit || shieldAbsorbed;
     let wordDone = false;
 
     if (hit) {
@@ -1004,18 +1065,21 @@ function metersToS(meters, trackLen) {
       match.hits += 1;
       match.combo += 1;
       match.shakeCur = false;
-      match.charge = Math.min(match.maxCharge, match.charge + 1);
+      const chargeGain = fuzzyStep ? 2 : 1;
+      match.charge = Math.min(match.maxCharge, match.charge + chargeGain);
       match.myKeyBubble = letter.toUpperCase();
 
-      // Optimistic micro-step so mobile feedback feels instantaneous
-      const optimisticStep = 0.005;
+      const optimisticStep = 0.007;
       if (match.myRole === 'police') {
-        match.targetPoliceS = Math.min(0.94, match.targetPoliceS + optimisticStep);
+        match.targetPoliceS = Math.min(mapAdapter.finishS || 0.94, match.targetPoliceS + optimisticStep);
       } else {
-        match.targetThiefS = Math.min(0.94, match.targetThiefS + optimisticStep);
+        match.targetThiefS = Math.min(mapAdapter.finishS || 0.94, match.targetThiefS + optimisticStep);
       }
 
-      if (skipStep) {
+      if (shieldAbsorbed) {
+        wordDone = advanceCursor();
+        matchToast.textContent = `去抖盾反将错按转为推进 (余${match.shieldCharges}次)`;
+      } else if (skipStep) {
         match.curS += 1;
         match.curC = 1;
         if (match.curS >= match.syllables.length) {
@@ -1026,11 +1090,11 @@ function metersToS(meters, trackLen) {
           renderSyllables();
           renderKeyboardVisuals();
         }
-        matchToast.textContent = '宽容省键直通!';
+        matchToast.textContent = '宽容省键简拼飞跃!';
       } else if (fuzzyStep) {
         wordDone = advanceCursor();
         if (!wordDone) wordDone = advanceCursor();
-        matchToast.textContent = '模糊音自动补全!';
+        matchToast.textContent = '模糊音免罚+充能!';
       } else {
         wordDone = advanceCursor();
         matchToast.textContent = neighbors.has(letter) && letter !== target ? '邻键绿区生效!' : '命中推进!';
@@ -1059,10 +1123,8 @@ function metersToS(meters, trackLen) {
   btnUseActive.addEventListener('click', () => {
     if (!match.active || match.charge < match.maxCharge || !profile.slots.active) return;
     const actId = profile.slots.active.id;
+    // Keep active card equipped so player can recharge and cast multiple times in 60s race
     match.charge = 0;
-    profile.slots.active = null;
-    saveProfile(profile);
-    renderLobbyDeck();
     updateActiveSkillButton();
 
     sendWs({ type: 'cast_active', card_id: actId });
@@ -1070,7 +1132,7 @@ function metersToS(meters, trackLen) {
     if (actId === 'ai_instant_word') {
       match.wordIdx += 1;
       loadWord(match.wordIdx);
-      matchToast.textContent = 'AI 秒词瞬移前进!';
+      matchToast.textContent = 'AI 秒词火箭前冲 6.5m!';
     }
   });
 
@@ -1078,30 +1140,37 @@ function metersToS(meters, trackLen) {
     clearTransientTimers();
     const myRole = msg.role === 'thief' ? 'thief' : 'police';
     const trackLen = Number(msg.track_length || rulesCfg.match?.track_length_meters || 80);
-    const pS = metersToS(msg.police_pos ?? 0, trackLen);
-    const tS = metersToS(msg.thief_pos ?? 10, trackLen);
+    const finS = mapAdapter.finishS || 0.94;
+    const pS = metersToS(msg.police_pos ?? 0, trackLen, finS);
+    const tS = metersToS(msg.thief_pos ?? 14, trackLen, finS);
     const oppName = myRole === 'police' ? (msg.thief_name || '对手') : (msg.police_name || '对手');
+    const shieldLv = getPassiveLv('debounce_shield');
+    const shieldMax = shieldLv > 0 ? Number(cardById.debounce_shield?.levels?.[String(shieldLv)]?.miss_shield_charges ?? shieldLv * 2) : 0;
 
     match.active = true;
     match.roomId = msg.room_id;
     match.myRole = myRole;
     match.oppName = oppName;
     match.trackLength = trackLen;
+    match.thiefPosMeters = Number(msg.thief_pos ?? 14);
     match.oppSlipping = false;
     match.policeS = pS;
     match.thiefS = tS;
     match.targetPoliceS = pS;
     match.targetThiefS = tS;
-    match.remainSec = Number(msg.remain_sec ?? msg.duration_sec ?? rulesCfg.match?.round_duration_sec ?? 20);
+    match.remainSec = Number(msg.remain_sec ?? msg.duration_sec ?? rulesCfg.match?.round_duration_sec ?? 60);
     match.wordIdx = Math.floor(Math.random() * WORD_BANK.length);
     match.combo = 0;
     match.hits = 0;
     match.misses = 0;
     match.charge = 2;
+    match.shieldCharges = shieldMax;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
     match.swapUntil = 0;
-    match.swapPair = null;
+    match.swapPairs = null;
+    match.faultyUntil = 0;
+    match.faultyTapKey = '';
     match.thiefSlipUntil = 0;
     match.bananaS = null;
     match.myKeyBubble = '';
@@ -1113,10 +1182,10 @@ function metersToS(meters, trackLen) {
     matchVsLabel.textContent = (myRole === 'police' ? '追击 ' : '甩开 ') + oppName;
     matchComboEl.textContent = '0';
     matchAccEl.textContent = '100%';
-    matchToast.textContent = '点亮橙键开跑!';
+    matchToast.textContent = '冲过黑白格终点即逃脱!';
     matchResultBanner.classList.add('is-hidden');
     matchAutoFill.style.width = '0%';
-    matchAutoText.textContent = getPassiveLv('auto_complete') > 0 ? '读条补全就绪' : '读条补全(抽卡解锁)';
+    matchAutoText.textContent = getPassiveLv('auto_complete') > 0 ? '极速读条补全就绪' : '读条补全(抽卡解锁)';
 
     loadWord(match.wordIdx);
     updateActiveSkillButton();
@@ -1127,44 +1196,48 @@ function metersToS(meters, trackLen) {
     const cid = msg.card_id;
     const isMine = msg.by === match.myRole;
     if (cid === 'shared_fever') {
-      match.feverUntil = now + 4000;
-      matchToast.textContent = isMine ? '全场无双 4s! 乱按狂飙' : `${match.oppName} 开启全场无双!`;
+      match.feverUntil = now + 5500;
+      matchToast.textContent = isMine ? '全场无双 5.5s! 抢跑 4m 乱按狂飙' : `${match.oppName} 开启全场无双!`;
       renderKeyboardVisuals();
       return;
     }
     if (isMine) {
       if (cid === 'banana_peel') {
-        match.bananaS = Math.min(0.94, (match.myRole === 'police' ? match.thiefS : match.policeS) + 0.012);
+        match.bananaS = Math.min(mapAdapter.finishS || 0.94, (match.myRole === 'police' ? match.thiefS : match.policeS) + 0.012);
         match.oppSlipping = true;
-        addTimer(() => { match.oppSlipping = false; }, 1200);
-        matchToast.textContent = '扔出香蕉皮! 对手打滑';
+        addTimer(() => { match.oppSlipping = false; }, 2500);
+        matchToast.textContent = '丢出大香蕉皮! 对手击退并猛滑 2.5s';
       } else {
-        matchToast.textContent = '已向对手释放干扰卡!';
+        matchToast.textContent = '已向对手释放强力干扰!';
       }
       return;
     }
 
-    // Applied to me by opponent
     if (cid === 'blackout_caps') {
-      match.blackoutUntil = now + 3500;
-      matchToast.textContent = `${match.oppName} 触发关灯无刻!`;
+      match.blackoutUntil = now + 5500;
+      matchToast.textContent = `${match.oppName} 触发关灯无刻 5.5s!`;
     } else if (cid === 'key_swap') {
-      match.swapPair = SWAP_CANDIDATES[Math.floor(Math.random() * SWAP_CANDIDATES.length)];
-      match.swapUntil = now + 4000;
-      matchToast.textContent = `${match.oppName} 互换了你的键帽!`;
+      match.swapPairs = SWAP_PAIRS_TRIPLE;
+      match.swapUntil = now + 6000;
+      matchToast.textContent = `${match.oppName} 打乱了你 3 组键帽 6s!`;
     } else if (cid === 'banana_peel') {
       const myS = match.myRole === 'police' ? match.policeS : match.thiefS;
-      match.bananaS = Math.min(0.94, myS + 0.01);
-      match.thiefSlipUntil = now + 1200;
-      matchToast.textContent = `${match.oppName} 甩出香蕉皮!`;
+      match.bananaS = Math.min(mapAdapter.finishS || 0.94, myS + 0.01);
+      match.thiefSlipUntil = now + 2500;
+      matchToast.textContent = `${match.oppName} 甩出超大香蕉皮! 击退猛滑 2.5s`;
     } else if (cid === 'faulty_key') {
-      matchToast.textContent = getPassiveLv('debounce_shield') > 0
-        ? '去抖电容挡下对方坏键盘!'
-        : `${match.oppName} 传染了坏键盘!`;
+      if (getPassiveLv('debounce_shield') > 0) {
+        matchToast.textContent = '去抖盾彻底免疫对方坏键盘!';
+      } else {
+        match.faultyUntil = now + 5500;
+        match.faultyTapKey = '';
+        matchToast.textContent = `${match.oppName} 传染坏键盘 5.5s! 每键须连敲 2 下`;
+      }
     } else if (cid === 'dialect_drop') {
-      matchToast.textContent = `${match.oppName} 空投了方言长词!`;
+      loadWord(match.wordIdx, DIALECT_TONGUE_TWISTER);
+      matchToast.textContent = `${match.oppName} 空投超长绕口令 + 减速 5s!`;
     } else if (cid === 'ai_instant_word') {
-      matchToast.textContent = `${match.oppName} 触发 AI 秒词前冲!`;
+      matchToast.textContent = `${match.oppName} 触发 AI 秒词火箭冲刺 6.5m!`;
     }
     renderKeyboardVisuals();
   }
@@ -1174,14 +1247,12 @@ function metersToS(meters, trackLen) {
     const now = performance.now();
     match.remainSec = Math.max(0, match.remainSec - dt);
 
-    // Lerp rendered runner positions cleanly toward latest server tick
     const lerpAlpha = clamp(dt * 10, 0, 1);
     match.policeS += (match.targetPoliceS - match.policeS) * lerpAlpha;
     match.thiefS += (match.targetThiefS - match.thiefS) * lerpAlpha;
 
-    // 自动补全读条
     if (match.autoStartAt > 0 && getPassiveLv('auto_complete') > 0) {
-      const p = Math.min(1, (now - match.autoStartAt) / 650);
+      const p = Math.min(1, (now - match.autoStartAt) / Math.max(120, match.autoCompleteMs));
       matchAutoFill.style.width = `${Math.round(p * 100)}%`;
       if (p >= 1) {
         match.autoStartAt = 0;
@@ -1194,7 +1265,7 @@ function metersToS(meters, trackLen) {
       matchAutoFill.style.width = '0%';
     }
 
-    const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}`;
+    const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}${now < match.faultyUntil ? 1 : 0}`;
     if (visFlags !== match.lastVisFlags) {
       match.lastVisFlags = visFlags;
       renderKeyboardVisuals();
@@ -1212,6 +1283,7 @@ function metersToS(meters, trackLen) {
         thiefS: match.thiefS,
         focusRole: match.myRole,
         remainSec: match.remainSec,
+        finishMeters: Math.max(0, match.trackLength - match.thiefPosMeters),
         policeKey: match.myRole === 'police' ? match.myKeyBubble : match.oppKeyBubble,
         thiefKey: match.myRole === 'thief' ? match.myKeyBubble : match.oppKeyBubble,
         thiefSlipping: (now < match.thiefSlipUntil) || match.oppSlipping,
@@ -1514,7 +1586,7 @@ function metersToS(meters, trackLen) {
     challengerRankEl.textContent = `#${msg.challenger_rank || '?'}`;
     challengerNameEl.textContent = msg.challenger_name || '同学';
     challengerStatsEl.textContent = `当前第 ${msg.challenger_rank || '?'} 名 · ${msg.challenger_win_streak || 0} 连胜`;
-    challengeDescEl.textContent = '向你发起 20 秒厚德大道 1v1 追逐';
+    challengeDescEl.textContent = '向你发起厚德大道冲线 1v1 追逐';
     challengeActionsEl.classList.remove('is-hidden');
     modalChallenge.classList.remove('is-hidden');
 
@@ -1580,7 +1652,7 @@ function metersToS(meters, trackLen) {
         if (currentView === 'matching') {
           matchingBadge.textContent = msg.opponent_is_ghost ? '接入幽灵' : '匹配成功';
           matchingTitle.textContent = msg.opponent_is_ghost ? '已为你匹配幽灵分身' : '已锁定在线对手';
-          matchingSub.textContent = '立刻进入 20 秒厚德大道 1v1...';
+          matchingSub.textContent = '立刻进入厚德大道冲线 1v1...';
           matchingVsBox.classList.remove('is-hidden');
           vsPoliceName.textContent = msg.police_name || '警察';
           vsThiefName.textContent = msg.thief_name || '小偷';
@@ -1596,17 +1668,20 @@ function metersToS(meters, trackLen) {
         beginLiveMatch(msg);
         break;
 
-      case 'room_tick':
+      case 'room_tick': {
+        const finS = mapAdapter.finishS || 0.94;
         if (match.active && msg.room_id === match.roomId) {
-          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
-          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+          match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
+          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, finS);
+          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, finS);
           match.remainSec = Number(msg.remain_sec ?? match.remainSec);
           match.oppKeyBubble = match.myRole === 'police'
             ? String(msg.thief_key || '').toUpperCase()
             : String(msg.police_key || '').toUpperCase();
         } else if (spectateState.active && msg.room_id === spectateState.roomId) {
-          spectateState.targetPoliceS = metersToS(msg.police_pos, spectateState.trackLength);
-          spectateState.targetThiefS = metersToS(msg.thief_pos, spectateState.trackLength);
+          spectateState.thiefPosMeters = Number(msg.thief_pos ?? spectateState.thiefPosMeters);
+          spectateState.targetPoliceS = metersToS(msg.police_pos, spectateState.trackLength, finS);
+          spectateState.targetThiefS = metersToS(msg.thief_pos, spectateState.trackLength, finS);
           spectateState.remainSec = Number(msg.remain_sec ?? spectateState.remainSec);
           spectateState.policeKey = String(msg.police_key || '').toUpperCase();
           spectateState.thiefKey = String(msg.thief_key || '').toUpperCase();
@@ -1615,11 +1690,14 @@ function metersToS(meters, trackLen) {
           else spectateState.fxMode = 'normal';
         }
         break;
+      }
 
       case 'word_event':
         if (match.active && msg.room_id === match.roomId) {
-          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
-          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+          const finS = mapAdapter.finishS || 0.94;
+          match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
+          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, finS);
+          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, finS);
         }
         break;
 
@@ -1634,8 +1712,9 @@ function metersToS(meters, trackLen) {
 
       case 'match_end':
         match.active = false;
-        match.targetPoliceS = metersToS(msg.police_pos, match.trackLength);
-        match.targetThiefS = metersToS(msg.thief_pos, match.trackLength);
+        match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
+        match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, mapAdapter.finishS || 0.94);
+        match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, mapAdapter.finishS || 0.94);
         if (msg.won) {
           profile.wins += 1;
           profile.winStreak = Number(msg.win_streak ?? profile.winStreak + 1);
@@ -1674,12 +1753,13 @@ function metersToS(meters, trackLen) {
         spectateState.queued = false;
         spectateState.queuePos = 0;
         spectateState.trackLength = Number(msg.track_length || 80);
+        spectateState.thiefPosMeters = 14;
         spectateState.policeName = msg.police_name || '警察';
         spectateState.thiefName = msg.thief_name || '小偷';
         spectateState.policeS = 0.08;
-        spectateState.thiefS = 0.1875;
+        spectateState.thiefS = metersToS(14, spectateState.trackLength, mapAdapter.finishS || 0.94);
         spectateState.targetPoliceS = 0.08;
-        spectateState.targetThiefS = 0.1875;
+        spectateState.targetThiefS = spectateState.thiefS;
         spectateTitle.textContent = `#${msg.police_rank} ${spectateState.policeName}(警) vs #${msg.thief_rank} ${spectateState.thiefName}(匪)`;
         specPoliceInfo.textContent = `#${msg.police_rank} ${spectateState.policeName} · ${msg.police_streak}连胜`;
         specThiefInfo.textContent = `#${msg.thief_rank} ${spectateState.thiefName} · ${msg.thief_streak}连胜`;

@@ -6,10 +6,10 @@
       "label": "赢家强化池（3选1）",
       "choices": 3,
       "tier_probs": {
-        "A": 48,
-        "S": 32,
-        "SS": 14,
-        "SSR": 6
+        "A": 34,
+        "S": 34,
+        "SS": 20,
+        "SSR": 12
       },
       "category_multipliers": {
         "ime_assist": 1.0,
@@ -20,10 +20,10 @@
       "label": "败者复仇池（2选1）",
       "choices": 2,
       "tier_probs": {
-        "A": 25,
-        "S": 45,
-        "SS": 22,
-        "SSR": 8
+        "A": 22,
+        "S": 35,
+        "SS": 27,
+        "SSR": 16
       },
       "category_multipliers": {
         "ime_assist": 0.85,

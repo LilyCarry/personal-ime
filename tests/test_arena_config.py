@@ -25,7 +25,8 @@ def test_arena_rules_and_theme_schemas() -> None:
     rules = _load_json("rules.json")
     theme = _load_json("theme.json")
 
-    assert rules["match"]["round_duration_sec"] == 20
+    assert rules["match"]["round_duration_sec"] == 60
+    assert rules["match"]["initial_gap_meters"] == 14
     assert rules["sync"]["transport"] == "websocket"
     assert rules["sync"]["tick_interval_ms"] == 200
     assert rules["input_feedback"]["audio_enabled"] is False

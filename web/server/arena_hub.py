@@ -20,8 +20,8 @@ DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / 
 
 _FALLBACK_RULES: dict[str, Any] = {
     "match": {
-        "round_duration_sec": 20,
-        "initial_gap_meters": 10,
+        "round_duration_sec": 60,
+        "initial_gap_meters": 14,
         "track_length_meters": 80,
         "catch_threshold_meters": 0,
     },
@@ -34,8 +34,8 @@ _FALLBACK_RULES: dict[str, Any] = {
         "max_passive_slots": 4,
         "max_active_slots": 1,
         "max_card_level": 3,
-        "speed_multiplier_cap": 1.6,
-        "skip_draft_bonus_score": 15,
+        "speed_multiplier_cap": 2.2,
+        "skip_draft_bonus_score": 20,
         "bounty_win_streak": 3,
     },
 }
@@ -289,10 +289,10 @@ class MatchRoom:
     police_is_ghost: bool = False
     thief_is_ghost: bool = False
     started_at: float = 0.0
-    duration_sec: float = 20.0
+    duration_sec: float = 60.0
     track_length: float = 80.0
     police_pos: float = 0.0
-    thief_pos: float = 10.0
+    thief_pos: float = 14.0
     police_last_key: str = ""
     thief_last_key: str = ""
     police_hits: int = 0
@@ -302,6 +302,7 @@ class MatchRoom:
     police_debuff: dict[str, Any] | None = None
     thief_debuff: dict[str, Any] | None = None
     shared_fever_until: float = 0.0
+    shared_fever_caster: str = ""
     spectators: set[str] = field(default_factory=set)
     challenger_queue: list[str] = field(default_factory=list)
     finished: bool = False
@@ -926,6 +927,29 @@ class ArenaHub:
             return sess_b, sess_a
         return sess_a, sess_b
 
+    def _apply_debuff_and_fever(
+        self,
+        room: MatchRoom,
+        *,
+        is_police: bool,
+        base_step: float,
+        now: float,
+    ) -> float:
+        step = base_step
+        role = "police" if is_police else "thief"
+        if now < room.shared_fever_until:
+            step *= 1.75 if room.shared_fever_caster == role else 1.15
+        my_debuff = room.police_debuff if is_police else room.thief_debuff
+        if my_debuff and now < float(my_debuff.get("until", 0.0)):
+            did = my_debuff.get("id")
+            if did == "banana_peel":
+                step *= 0.15
+            elif did in ("blackout_caps", "dialect_drop"):
+                step *= 0.68
+            elif did in ("key_swap", "faulty_key"):
+                step *= 0.65
+        return step
+
     def _apply_active_card(
         self,
         room: MatchRoom,
@@ -935,30 +959,42 @@ class ArenaHub:
         card_id: str,
         now: float,
     ) -> None:
-        if caster_session is not None and caster_session.active_card == card_id:
-            caster_session.active_card = None
+        # Keep active card equipped so players can recharge & recast in longer 60s chase
         room.chaos_count += 1
+        caster_role = "police" if is_police else "thief"
 
         if card_id == "ai_instant_word":
             if is_police:
-                room.police_pos = min(room.track_length, room.police_pos + 2.4)
+                room.police_pos = min(room.track_length, room.police_pos + 6.5)
                 room.police_words += 1
             else:
-                room.thief_pos = min(room.track_length, room.thief_pos + 2.4)
+                room.thief_pos = min(room.track_length, room.thief_pos + 6.5)
                 room.thief_words += 1
         elif card_id == "shared_fever":
-            room.shared_fever_until = now + 4.0
+            room.shared_fever_until = now + 5.5
+            room.shared_fever_caster = caster_role
             if is_police:
-                room.police_pos = min(room.track_length, room.police_pos + 1.2)
+                room.police_pos = min(room.track_length, room.police_pos + 4.0)
             else:
-                room.thief_pos = min(room.track_length, room.thief_pos + 1.2)
+                room.thief_pos = min(room.track_length, room.thief_pos + 4.0)
         else:
-            duration = 1.2 if card_id == "banana_peel" else (3.5 if card_id == "blackout_caps" else 4.0)
+            durations = {
+                "banana_peel": 2.5,
+                "faulty_key": 5.5,
+                "key_swap": 6.0,
+                "dialect_drop": 5.0,
+                "blackout_caps": 5.5,
+            }
+            duration = durations.get(card_id, 5.0)
             debuff_obj = {"id": card_id, "until": now + duration}
             if is_police:
                 room.thief_debuff = debuff_obj
+                if card_id == "banana_peel":
+                    room.thief_pos = max(room.police_pos + 0.5, room.thief_pos - 1.8)
             else:
                 room.police_debuff = debuff_obj
+                if card_id == "banana_peel":
+                    room.police_pos = max(0.0, room.police_pos - 1.8)
 
         chaos_msg = _json_dumps(
             {
@@ -1035,16 +1071,8 @@ class ArenaHub:
         if effective_hits <= 0:
             return
 
-        step = 0.44 * effective_hits * self._speed_multiplier(sess)
-        if now < room.shared_fever_until:
-            step *= 1.2
-        debuff = room.police_debuff if is_police else room.thief_debuff
-        if debuff:
-            did = debuff.get("id")
-            if did == "banana_peel":
-                step *= 0.35
-            elif did in ("blackout_caps", "key_swap", "faulty_key", "dialect_drop"):
-                step *= 0.72
+        base_step = 0.52 * effective_hits * self._speed_multiplier(sess)
+        step = self._apply_debuff_and_fever(room, is_police=is_police, base_step=base_step, now=now)
 
         self.boss_damage += effective_hits
         key_char = self._bot_rng.choice("asdfghjklqwertuiop")
@@ -1472,14 +1500,10 @@ class ArenaHub:
 
             if hit:
                 self.boss_damage += 1
-                step = 0.44 * self._speed_multiplier(session)
-                if now < room.shared_fever_until:
-                    step *= 1.2
-                my_debuff = room.police_debuff if is_police else room.thief_debuff
-                if my_debuff and my_debuff.get("id") == "banana_peel":
-                    step *= 0.35
+                base_step = 0.52 * self._speed_multiplier(session)
                 if word_done:
-                    step += 0.32
+                    base_step += 0.48
+                step = self._apply_debuff_and_fever(room, is_police=is_police, base_step=base_step, now=now)
 
                 if is_police:
                     room.police_hits += 1

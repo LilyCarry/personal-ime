@@ -1548,6 +1548,8 @@ class ArenaHub:
                             "track_length": room.track_length,
                             "police_pos": round(room.police_pos, 2),
                             "thief_pos": round(room.thief_pos, 2),
+                            "police_hits": room.police_hits,
+                            "thief_hits": room.thief_hits,
                             "remain_sec": round(max(0.0, room.duration_sec - (now - room.started_at)), 2),
                             "passives": dict(session.passives),
                             "active_card": session.active_card,
@@ -1791,6 +1793,8 @@ class ArenaHub:
                             "by": "police" if is_police else "thief",
                             "police_pos": round(room.police_pos, 2),
                             "thief_pos": round(room.thief_pos, 2),
+                            "police_hits": room.police_hits,
+                            "thief_hits": room.thief_hits,
                         }
                     )
                     for target_id in (room.police_id, room.thief_id, *room.spectators):

@@ -902,6 +902,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     curC: 0,
     combo: 0,
     hits: 0,
+    sentHits: 0,
     misses: 0,
     charge: 0,
     maxCharge: 8,
@@ -911,12 +912,15 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     shieldCharges: 0,
     feverUntil: 0,
     blackoutUntil: 0,
+    dialectUntil: 0,
     swapUntil: 0,
     swapPairs: null,
     faultyUntil: 0,
     faultyRedKey: '',
     stunnedUntil: 0,
     thiefSlipUntil: 0,
+    myAllowBackUntil: 0,
+    oppAllowBackUntil: 0,
     bananaS: null,
     myKeyBubble: '',
     oppKeyBubble: '',
@@ -930,6 +934,70 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   function getPassiveLv(cardId) {
     const found = profile.slots.passives.find((s) => s && s.id === cardId);
     return found ? found.lv : 0;
+  }
+
+  function getSpeedMultiplier() {
+    let bonus = 0;
+    profile.slots.passives.forEach((slot) => {
+      if (!slot) return;
+      const card = cardById[slot.id];
+      if (!card) return;
+      const lvData = card.levels?.[String(slot.lv)] || {};
+      bonus += Number(lvData.speed_bonus ?? 0.05);
+    });
+    const cap = Number(rulesCfg.roguelike?.speed_multiplier_cap || 2.2);
+    return Math.min(cap, 1.0 + bonus);
+  }
+
+  function estimateHitMeters(wordDone, now) {
+    if (now < match.stunnedUntil) return 0;
+    let m = 0.52 * getSpeedMultiplier() + (wordDone ? 0.48 : 0);
+    if (now < match.blackoutUntil || now < match.dialectUntil) {
+      m *= 0.68;
+    } else if (now < match.swapUntil || now < match.faultyUntil) {
+      m *= 0.65;
+    }
+    if (now < match.feverUntil) {
+      m *= 0.85;
+    }
+    return m;
+  }
+
+  function reconcileMatchPositions(msg, now) {
+    const finS = mapAdapter.finishS || 0.94;
+    const spanS = Math.max(0.1, finS - 0.08);
+    const trackLen = Math.max(10, match.trackLength);
+    const serverPoliceS = metersToS(msg.police_pos, trackLen, finS);
+    const serverThiefS = metersToS(msg.thief_pos, trackLen, finS);
+
+    const myIsPolice = match.myRole === 'police';
+    const serverMyHits = myIsPolice ? msg.police_hits : msg.thief_hits;
+    const inFlightHits = typeof serverMyHits === 'number'
+      ? Math.max(0, Math.min(6, match.sentHits - serverMyHits))
+      : 0;
+    const inFlightS = ((inFlightHits * estimateHitMeters(false, now) * 0.92) / trackLen) * spanS;
+    const reconciledMyS = Math.min(finS, (myIsPolice ? serverPoliceS : serverThiefS) + inFlightS);
+
+    const curTargetMyS = myIsPolice ? match.targetPoliceS : match.targetThiefS;
+    const myBackAllowed = now < match.myAllowBackUntil;
+    if (reconciledMyS >= curTargetMyS || myBackAllowed || (curTargetMyS - reconciledMyS) > 0.045) {
+      if (myIsPolice) {
+        match.targetPoliceS = reconciledMyS;
+      } else {
+        match.targetThiefS = reconciledMyS;
+      }
+    }
+
+    const serverOppS = myIsPolice ? serverThiefS : serverPoliceS;
+    const curTargetOppS = myIsPolice ? match.targetThiefS : match.targetPoliceS;
+    const oppBackAllowed = now < match.oppAllowBackUntil || match.oppSlipping;
+    if (serverOppS >= curTargetOppS || oppBackAllowed || (curTargetOppS - serverOppS) > 0.045) {
+      if (myIsPolice) {
+        match.targetThiefS = serverOppS;
+      } else {
+        match.targetPoliceS = serverOppS;
+      }
+    }
   }
 
   function buildMatchKeyboard() {
@@ -1194,18 +1262,12 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     if (hit) {
       vibrateHit();
       match.hits += 1;
+      match.sentHits += 1;
       match.combo += 1;
       match.shakeCur = false;
       const chargeGain = fuzzyStep ? 2 : 1;
       match.charge = Math.min(match.maxCharge, match.charge + chargeGain);
       match.myKeyBubble = letter.toUpperCase();
-
-      const optimisticStep = 0.007;
-      if (match.myRole === 'police') {
-        match.targetPoliceS = Math.min(mapAdapter.finishS || 0.94, match.targetPoliceS + optimisticStep);
-      } else {
-        match.targetThiefS = Math.min(mapAdapter.finishS || 0.94, match.targetThiefS + optimisticStep);
-      }
 
       if (shieldAbsorbed) {
         wordDone = advanceCursor();
@@ -1229,6 +1291,16 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       } else {
         wordDone = advanceCursor();
         matchToast.textContent = neighbors.has(letter) && letter !== target ? '邻键绿区生效!' : '命中推进!';
+      }
+
+      const finS = mapAdapter.finishS || 0.94;
+      const spanS = Math.max(0.1, finS - 0.08);
+      const stepM = estimateHitMeters(wordDone, now) * 0.92;
+      const optimisticStep = (stepM / Math.max(10, match.trackLength)) * spanS;
+      if (match.myRole === 'police') {
+        match.targetPoliceS = Math.min(finS, match.targetPoliceS + optimisticStep);
+      } else {
+        match.targetThiefS = Math.min(finS, match.targetThiefS + optimisticStep);
       }
 
       if (now < match.faultyUntil && getPassiveLv('debounce_shield') === 0) {
@@ -1317,6 +1389,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.wordIdx = Math.floor(Math.random() * WORD_BANK.length);
     match.combo = 0;
     match.hits = 0;
+    match.sentHits = myRole === 'police' ? Number(msg.police_hits ?? 0) : Number(msg.thief_hits ?? 0);
     match.misses = 0;
     match.charge = msg.start_full_charge ? match.maxCharge : 0;
     match.activeStock = typeof msg.active_stock === 'number'
@@ -1332,12 +1405,15 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.shieldCharges = shieldMax;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
+    match.dialectUntil = 0;
     match.swapUntil = 0;
     match.swapPairs = null;
     match.faultyUntil = 0;
     match.faultyRedKey = '';
     match.stunnedUntil = 0;
     match.thiefSlipUntil = 0;
+    match.myAllowBackUntil = 0;
+    match.oppAllowBackUntil = 0;
     match.bananaS = null;
     match.myKeyBubble = '';
     match.oppKeyBubble = '';
@@ -1390,6 +1466,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       if (cid === 'banana_peel') {
         match.bananaS = Math.min(mapAdapter.finishS || 0.94, (match.myRole === 'police' ? match.thiefS : match.policeS) + 0.012);
         match.oppSlipping = true;
+        match.oppAllowBackUntil = now + 1000;
         addTimer(() => { match.oppSlipping = false; }, 4000);
         matchToast.textContent = '丢出强控香蕉皮! 对手击退并定身 4s';
       } else if (cid === 'ai_instant_word') {
@@ -1412,6 +1489,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       match.bananaS = Math.min(mapAdapter.finishS || 0.94, myS + 0.01);
       match.stunnedUntil = now + 4000;
       match.thiefSlipUntil = now + 4000;
+      match.myAllowBackUntil = now + 1000;
       matchToast.textContent = `${match.oppName} 甩出香蕉皮! 击退并强制打滑 4s`;
     } else if (cid === 'faulty_key') {
       if (getPassiveLv('debounce_shield') > 0) {
@@ -1423,6 +1501,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         matchToast.textContent = `${match.oppName} 传染坏键盘 6s! 先点红键再打`;
       }
     } else if (cid === 'dialect_drop') {
+      match.dialectUntil = now + 5000;
       loadWord(match.wordIdx, buildChaosDialectWord());
       matchToast.textContent = `${match.oppName} 空投无规律方言怪句 + 减速 5s!`;
     } else if (cid === 'ai_instant_word') {
@@ -1436,7 +1515,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     const now = performance.now();
     match.remainSec = Math.max(0, match.remainSec - dt);
 
-    const lerpAlpha = clamp(dt * 10, 0, 1);
+    const lerpAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 11);
     match.policeS += (match.targetPoliceS - match.policeS) * lerpAlpha;
     match.thiefS += (match.targetThiefS - match.thiefS) * lerpAlpha;
 
@@ -1448,6 +1527,15 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         matchAutoFill.style.width = '0%';
         match.wordIdx += 1;
         loadWord(match.wordIdx);
+        match.sentHits += 1;
+        const finS = mapAdapter.finishS || 0.94;
+        const spanS = Math.max(0.1, finS - 0.08);
+        const autoStep = ((estimateHitMeters(true, now) * 0.92) / Math.max(10, match.trackLength)) * spanS;
+        if (match.myRole === 'police') {
+          match.targetPoliceS = Math.min(finS, match.targetPoliceS + autoStep);
+        } else {
+          match.targetThiefS = Math.min(finS, match.targetThiefS + autoStep);
+        }
         sendWs({ type: 'input', key: ' ', hit: true, word_done: true });
       }
     } else {
@@ -2087,8 +2175,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         const finS = mapAdapter.finishS || 0.94;
         if (match.active && msg.room_id === match.roomId) {
           match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
-          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, finS);
-          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, finS);
+          reconcileMatchPositions(msg, now);
           match.remainSec = Number(msg.remain_sec ?? match.remainSec);
           match.oppKeyBubble = match.myRole === 'police'
             ? String(msg.thief_key || '').toUpperCase()
@@ -2109,10 +2196,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
       case 'word_event':
         if (match.active && msg.room_id === match.roomId) {
-          const finS = mapAdapter.finishS || 0.94;
           match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
-          match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, finS);
-          match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, finS);
+          reconcileMatchPositions(msg, now);
         }
         break;
 

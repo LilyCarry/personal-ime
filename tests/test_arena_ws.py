@@ -83,6 +83,8 @@ def test_arena_ws_two_player_spectator_and_screen(tmp_path: Path) -> None:
             ws_a.send_json({"type": "input", "key": "p", "hit": True, "word_done": True, "seq": 1, "client_ts": 1.0})
             word_evt = _recv_until_type(ws_a, {"word_event"})
             assert word_evt["by"] == match_a["role"]
+            assert word_evt["police_hits"] >= 0
+            assert word_evt["thief_hits"] >= 0
             ack = _recv_until_type(ws_a, {"ack"})
             assert ack["seq"] == 1
 

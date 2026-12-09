@@ -1,0 +1,124 @@
+"""Unit tests for the Arena multiplayer WebSocket hub and server draft roller."""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from web.server.app import create_app
+from web.server.arena_hub import ArenaHub, roll_draft
+
+
+def _recv_until_type(ws, target_types: set[str], max_reads: int = 12) -> dict:
+    for _ in range(max_reads):
+        msg = ws.receive_json()
+        if msg.get("type") in target_types:
+            return msg
+    raise AssertionError(f"Did not receive any of {target_types} within {max_reads} messages")
+
+
+def test_arena_stats_endpoint_schema(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "stats.db", static_dir=tmp_path / "missing_static")
+    with TestClient(app) as client:
+        resp = client.get("/api/arena/stats")
+        assert resp.status_code == 200
+        data = resp.json()
+        for key in (
+            "online_players",
+            "active_rooms",
+            "queue_size",
+            "screen_clients",
+            "tick_count",
+            "tick_avg_ms",
+            "tick_p95_ms",
+            "messages_in",
+            "messages_out",
+            "dropped_frames",
+        ):
+            assert key in data
+
+
+def test_arena_ws_two_player_spectator_and_screen(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "ws.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena/screen") as ws_screen,
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+            client.websocket_connect("/ws/arena") as ws_c,
+        ):
+            screen_init = _recv_until_type(ws_screen, {"screen_snapshot"})
+            assert "active_rooms" in screen_init
+
+            ws_a.send_json({"type": "join", "player_id": "p_alice", "nickname": "Alice", "role_pref": "police"})
+            assert _recv_until_type(ws_a, {"joined"})["nickname"] == "Alice"
+
+            ws_b.send_json({"type": "join", "player_id": "p_bob", "nickname": "Bob", "role_pref": "thief"})
+            assert _recv_until_type(ws_b, {"joined"})["nickname"] == "Bob"
+
+            ws_c.send_json({"type": "join", "player_id": "p_carol", "nickname": "Carol", "role_pref": "auto"})
+            assert _recv_until_type(ws_c, {"joined"})["nickname"] == "Carol"
+
+            ws_a.send_json({"type": "queue", "role_pref": "police"})
+            ws_b.send_json({"type": "queue", "role_pref": "thief"})
+
+            match_a = _recv_until_type(ws_a, {"match_found"})
+            match_b = _recv_until_type(ws_b, {"match_found"})
+            assert match_a["room_id"] == match_b["room_id"]
+            assert {match_a["role"], match_b["role"]} == {"police", "thief"}
+            room_id = match_a["room_id"]
+
+            ws_a.send_json({"type": "ping", "client_ts": 123.45})
+            pong = _recv_until_type(ws_a, {"pong"})
+            assert pong["client_ts"] == 123.45
+
+            ws_a.send_json({"type": "input", "key": "p", "hit": True, "word_done": True, "seq": 1, "client_ts": 1.0})
+            word_evt = _recv_until_type(ws_a, {"word_event"})
+            assert word_evt["by"] == match_a["role"]
+            ack = _recv_until_type(ws_a, {"ack"})
+            assert ack["seq"] == 1
+
+            ws_c.send_json({"type": "spectate", "room_id": room_id})
+            spec_tick = _recv_until_type(ws_c, {"room_tick"})
+            assert spec_tick["room_id"] == room_id
+
+            ws_c.send_json({"type": "queue_challenge", "room_id": room_id})
+            q_evt = _recv_until_type(ws_c, {"challenge_queued"})
+            assert q_evt["position"] == 1
+
+            ws_b.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            chaos_a = _recv_until_type(ws_a, {"chaos_event"})
+            chaos_c = _recv_until_type(ws_c, {"chaos_event"})
+            assert chaos_a["card_id"] == "banana_peel"
+            assert chaos_c["card_id"] == "banana_peel"
+
+
+def test_server_roll_draft_rules_and_rubber_banding() -> None:
+    hub = ArenaHub()
+    rng = random.Random(42)
+
+    winner_opts = roll_draft(
+        cards=hub.cards,
+        drop_rates=hub.drop_rates,
+        pool_name="winner",
+        passives={},
+        rng=rng,
+    )
+    assert len(winner_opts) == 3
+    assert len({c["id"] for c in winner_opts}) == 3
+    assert sum(1 for c in winner_opts if c["tier"] == "SSR") <= 1
+
+    loser_opts = roll_draft(
+        cards=hub.cards,
+        drop_rates=hub.drop_rates,
+        pool_name="loser_revenge",
+        passives={"zone_left": 1},
+        in_bottom_half=True,
+        lose_streak=2,
+        rng=rng,
+    )
+    assert len(loser_opts) == 2
+    assert len({c["id"] for c in loser_opts}) == 2
+    assert any(c["tier"] in ("S", "SS", "SSR") for c in loser_opts)

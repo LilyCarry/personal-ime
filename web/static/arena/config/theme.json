@@ -1,0 +1,132 @@
+{
+  "version": "1.0.0",
+  "map_palette": {
+    "ink": "#18181B",
+    "ground": "#EDE6D6",
+    "groundGrid": "#E3DAC5",
+    "lawn": "#86EFAC",
+    "lawnEdge": "#4ADE80",
+    "asphalt": "#3F3F46",
+    "asphaltLight": "#52525B",
+    "curbTop": "#F5EFE6",
+    "curbSide": "#A8A29E",
+    "centerLine": "#FEF08A",
+    "policeBlue": "#1D4ED8",
+    "policeLight": "#60A5FA",
+    "gold": "#FACC15",
+    "thiefOrange": "#FF5A1F",
+    "thiefStripe": "#F8FAFC",
+    "lakeTop": "#38BDF8",
+    "lakeDeep": "#0284C7",
+    "brickFront": "#FFFBEB",
+    "brickSide": "#D6D3D1",
+    "roofRed": "#EF4444",
+    "roofDark": "#B91C1C",
+    "windowBlue": "#7DD3FC",
+    "treeLight": "#4ADE80",
+    "treeDark": "#16A34A",
+    "trunk": "#92400E",
+    "purple": "#A855F7",
+    "red": "#EF4444"
+  },
+  "card_tiers": {
+    "A": {
+      "tag": "A 白",
+      "badgeBg": "#475569",
+      "badgeFg": "#FFFFFF",
+      "border": "#18181B",
+      "cardBg": "linear-gradient(155deg, #FFFFFF 0%, #F8FAFC 56%, #E2E8F0 100%)",
+      "glowShadow": "0 3px 0 #18181B",
+      "beamColors": ["#FFFFFF", "#CBD5E1", "#94A3B8"],
+      "slamMaxR": 44,
+      "slamSparks": 8,
+      "pickRays": {
+        "rayCount": 4,
+        "pillarWidth": 52,
+        "scrimAlpha": 0.34,
+        "rayAlpha": 0.44,
+        "rayDuration": 0.65,
+        "spinSpeed": 0.14,
+        "raySpread": 0.34,
+        "ringCount": 1,
+        "pickSparks": 10
+      }
+    },
+    "S": {
+      "tag": "S 蓝",
+      "badgeBg": "#1D4ED8",
+      "badgeFg": "#FFFFFF",
+      "border": "#1D4ED8",
+      "cardBg": "linear-gradient(155deg, #F0F9FF 0%, #BAE6FD 48%, #60A5FA 100%)",
+      "glowShadow": "0 0 12px rgba(59, 130, 246, 0.48), 3px 3px 0 #18181B",
+      "beamColors": ["#38BDF8", "#60A5FA", "#E0F2FE"],
+      "slamMaxR": 48,
+      "slamSparks": 12,
+      "pickRays": {
+        "rayCount": 6,
+        "pillarWidth": 72,
+        "scrimAlpha": 0.44,
+        "rayAlpha": 0.64,
+        "rayDuration": 0.80,
+        "spinSpeed": 0.22,
+        "raySpread": 0.48,
+        "ringCount": 1,
+        "pickSparks": 18
+      }
+    },
+    "SS": {
+      "tag": "SS 黄",
+      "badgeBg": "#B45309",
+      "badgeFg": "#FEF08A",
+      "border": "#B45309",
+      "cardBg": "linear-gradient(155deg, #FEFCE8 0%, #FEF08A 46%, #F59E0B 100%)",
+      "glowShadow": "0 0 16px rgba(245, 158, 11, 0.60), 3px 3px 0 #18181B",
+      "beamColors": ["#FACC15", "#F59E0B", "#FEF9C3"],
+      "slamMaxR": 56,
+      "slamSparks": 24,
+      "pickRays": {
+        "rayCount": 10,
+        "pillarWidth": 96,
+        "scrimAlpha": 0.54,
+        "rayAlpha": 0.80,
+        "rayDuration": 0.96,
+        "spinSpeed": 0.32,
+        "raySpread": 0.62,
+        "ringCount": 2,
+        "pickSparks": 28
+      }
+    },
+    "SSR": {
+      "tag": "SSR 彩",
+      "badgeBg": "#18181B",
+      "badgeFg": "#FACC15",
+      "border": "transparent",
+      "cardBg": "linear-gradient(135deg, #FFE4E6 0%, #FEF08A 26%, #BBF7D0 52%, #BAE6FD 76%, #E9D5FF 100%)",
+      "glowShadow": "0 0 18px rgba(168, 85, 247, 0.58), 3px 3px 0 #18181B",
+      "beamColors": ["#FF5A1F", "#FACC15", "#4ADE80", "#38BDF8", "#A855F7"],
+      "slamMaxR": 68,
+      "slamSparks": 36,
+      "pickRays": {
+        "rayCount": 14,
+        "pillarWidth": 122,
+        "scrimAlpha": 0.64,
+        "rayAlpha": 0.94,
+        "rayDuration": 1.18,
+        "spinSpeed": 0.46,
+        "raySpread": 0.74,
+        "ringCount": 3,
+        "pickSparks": 42
+      }
+    }
+  },
+  "vfx_timings": {
+    "stagger_ms": 190,
+    "normal_flight_ms": 540,
+    "rare_flight_ms": 720,
+    "slam_ratio": 0.9,
+    "spin_degrees": 900,
+    "anti_misclick_ms": 350,
+    "auto_pick_sec": 6,
+    "pick_fly_delay_ms": 140
+  }
+}

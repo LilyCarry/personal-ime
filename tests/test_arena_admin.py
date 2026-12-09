@@ -1,0 +1,233 @@
+"""Unit tests for the Arena Admin Console backend APIs and static routes."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import shutil
+
+from fastapi.testclient import TestClient
+
+from web.server.app import create_app
+
+WEB_STATIC_DIR = Path(__file__).resolve().parents[1] / "web" / "static"
+SRC_CONFIG_DIR = WEB_STATIC_DIR / "arena" / "config"
+
+
+def _make_isolated_app(tmp_path: Path):
+    static_dir = tmp_path / "static"
+    cfg_dir = static_dir / "arena" / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("rules.json", "cards.json", "drop_rates.json"):
+        shutil.copy2(SRC_CONFIG_DIR / fname, cfg_dir / fname)
+    return create_app(db_path=tmp_path / "admin_test.db", static_dir=static_dir), cfg_dir
+
+
+def test_admin_auth_enforcement(tmp_path: Path, monkeypatch) -> None:
+    app, _ = _make_isolated_app(tmp_path)
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    with TestClient(app) as client:
+        assert client.get("/api/arena/admin/auth").status_code == 503
+
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    with TestClient(app) as client:
+        assert client.get("/api/arena/admin/auth").status_code == 401
+        assert client.get("/api/arena/admin/auth", headers={"X-Admin-Token": "wrong"}).status_code == 403
+        ok = client.get("/api/arena/admin/auth", headers={"X-Admin-Token": "test-secret"})
+        assert ok.status_code == 200
+        assert ok.json() == {"ok": True}
+
+
+def test_admin_bot_crud_and_leaderboard_management(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        # Create single + batch bots
+        r1 = client.post(
+            "/api/arena/admin/bots",
+            headers=headers,
+            json={"nickname": "Hydrogen", "role_pref": "police", "skill_cps": 7.2, "typo_rate": 0.04, "persona": "sweaty"},
+        )
+        assert r1.status_code == 200
+        bot_id = r1.json()["created"][0]["bot_id"]
+
+        r2 = client.post(
+            "/api/arena/admin/bots",
+            headers=headers,
+            json={"nickname": "陪跑同学", "role_pref": "auto", "skill_cps": 4.8, "count": 3},
+        )
+        assert r2.status_code == 200
+        assert len(r2.json()["created"]) == 3
+        assert len(client.get("/api/arena/admin/bots", headers=headers).json()["bots"]) == 4
+
+        # Patch bot & verify
+        patch_res = client.patch(
+            f"/api/arena/admin/bots/{bot_id}",
+            headers=headers,
+            json={"enabled": False, "skill_cps": 6.4, "score": 250},
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["bot"]["enabled"] is False
+        assert patch_res.json()["bot"]["skill_cps"] == 6.4
+        assert patch_res.json()["bot"]["score"] == 250
+
+        # Seed legacy leaderboard entry + overview check
+        app.state.storage.add_record(nickname="OldUser", cpm=180.0, accuracy=96.0, score=172.8)
+        ov = client.get("/api/arena/admin/overview", headers=headers)
+        assert ov.status_code == 200
+        ov_data = ov.json()
+        assert "stats" in ov_data
+        assert "active_rooms" in ov_data
+        assert len(ov_data["leaderboard"]) == 4
+        assert ov_data["legacy_leaderboard"]["total"] == 1
+
+        # Update player & reset deck
+        p_upd = client.patch(
+            f"/api/arena/admin/players/{bot_id}",
+            headers=headers,
+            json={"score": 320, "wins": 5, "reset_deck": True},
+        )
+        assert p_upd.status_code == 200
+        assert p_upd.json()["player"]["score"] == 320
+        assert p_upd.json()["player"]["wins"] == 5
+
+        # Reset arena keeping bots, then resetting legacy, then all
+        res_keep = client.post(
+            "/api/arena/admin/leaderboard/reset",
+            headers=headers,
+            json={"target": "arena", "keep_bots": True},
+        )
+        assert res_keep.status_code == 200
+        assert len(client.get("/api/arena/admin/bots", headers=headers).json()["bots"]) == 4
+
+        res_legacy = client.post(
+            "/api/arena/admin/leaderboard/reset",
+            headers=headers,
+            json={"target": "legacy"},
+        )
+        assert res_legacy.status_code == 200
+        assert res_legacy.json()["legacy_deleted"] == 1
+
+        # Delete single bot, then clear remaining
+        assert client.delete(f"/api/arena/admin/bots/{bot_id}", headers=headers).status_code == 200
+        assert len(client.get("/api/arena/admin/bots", headers=headers).json()["bots"]) == 3
+        clr = client.post("/api/arena/admin/bots/clear", headers=headers)
+        assert clr.status_code == 200
+        assert clr.json()["removed"] == 3
+
+
+def test_admin_config_validation_persistence_and_simulator(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, cfg_dir = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        cfg = client.get("/api/arena/admin/config", headers=headers).json()
+        assert cfg["rules"]["match"]["round_duration_sec"] == 20
+        assert len(cfg["cards"]) == 14
+
+        # Invalid drop rates (sum != 100) -> 422
+        bad_rates = copy.deepcopy(cfg["drop_rates"])
+        bad_rates["pools"]["winner"]["tier_probs"]["SSR"] = 50
+        assert (
+            client.put(
+                "/api/arena/admin/config/drop-rates",
+                headers=headers,
+                json={"drop_rates": bad_rates, "persist": True},
+            ).status_code
+            == 422
+        )
+
+        # Valid drop rates -> 200 & persisted to tmp_path
+        good_rates = copy.deepcopy(cfg["drop_rates"])
+        good_rates["pools"]["winner"]["tier_probs"] = {"A": 40, "S": 35, "SS": 15, "SSR": 10}
+        ok_rates = client.put(
+            "/api/arena/admin/config/drop-rates",
+            headers=headers,
+            json={"drop_rates": good_rates, "persist": True},
+        )
+        assert ok_rates.status_code == 200
+        assert ok_rates.json()["persisted"] is True
+        disk_rates = json.loads((cfg_dir / "drop_rates.json").read_text(encoding="utf-8"))
+        assert disk_rates["pools"]["winner"]["tier_probs"]["SSR"] == 10
+
+        # Cards validation & update
+        bad_cards = copy.deepcopy(cfg["cards"])
+        bad_cards[0]["weight"] = -5
+        assert (
+            client.put(
+                "/api/arena/admin/config/cards",
+                headers=headers,
+                json={"cards": bad_cards, "persist": True},
+            ).status_code
+            == 422
+        )
+        good_cards = copy.deepcopy(cfg["cards"])
+        good_cards[0]["weight"] = 150
+        assert (
+            client.put(
+                "/api/arena/admin/config/cards",
+                headers=headers,
+                json={"cards": good_cards, "persist": True},
+            ).status_code
+            == 200
+        )
+
+        # Rules validation & update
+        bad_rules = copy.deepcopy(cfg["rules"])
+        bad_rules["match"]["round_duration_sec"] = 2
+        assert (
+            client.put(
+                "/api/arena/admin/config/rules",
+                headers=headers,
+                json={"rules": bad_rules, "persist": True},
+            ).status_code
+            == 422
+        )
+        good_rules = copy.deepcopy(cfg["rules"])
+        good_rules["match"]["round_duration_sec"] = 25
+        assert (
+            client.put(
+                "/api/arena/admin/config/rules",
+                headers=headers,
+                json={"rules": good_rules, "persist": True},
+            ).status_code
+            == 200
+        )
+
+        # Monte Carlo simulator
+        sim = client.post(
+            "/api/arena/admin/config/simulate-draft",
+            headers=headers,
+            json={"pool_name": "winner", "iterations": 200, "in_bottom_half": True},
+        )
+        assert sim.status_code == 200
+        sim_data = sim.json()
+        assert sim_data["iterations"] == 200
+        assert abs(sum(sim_data["tier_pcts"].values()) - 100.0) < 0.2
+        assert len(sim_data["top_cards"]) > 0
+
+        # Reset defaults
+        rst = client.post("/api/arena/admin/config/reset-defaults", headers=headers, json={"persist": True})
+        assert rst.status_code == 200
+        assert rst.json()["rules"]["match"]["round_duration_sec"] == 20
+
+
+def test_arena_admin_routes_and_no_unicode_emojis(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "static_admin.db")
+    with TestClient(app) as client:
+        for route in ("/arena-admin", "/admin"):
+            resp = client.get(route)
+            assert resp.status_code == 200
+            assert "arena_admin.js" in resp.text
+
+    for rel in ("arena_admin.html", "css/arena_admin.css", "js/arena_admin.js"):
+        text = (WEB_STATIC_DIR / rel).read_text(encoding="utf-8")
+        for ch in text:
+            code = ord(ch)
+            assert not (code >= 0x1F000 or 0x2600 <= code <= 0x27BF), (
+                f"Disallowed Unicode emoji {ch!r} in {rel}"
+            )

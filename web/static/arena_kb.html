@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="theme-color" content="#F6F1E7" />
+  <title>Personal-IME 街机追逐 26 键演示</title>
+  <link rel="stylesheet" href="/static/css/arena_kb.css?v=3" />
+</head>
+<body>
+  <div class="arena-shell" id="arena-shell">
+    <!-- 顶部 HUD + 金山打字通式 2D 卷轴追逐舞台 -->
+    <header class="hud-card">
+      <div class="hud-top">
+        <div class="brand-wrap">
+          <span class="brand-pill">ARCADE CHASE</span>
+          <span class="brand-sub">无声 / 仅命中短震</span>
+        </div>
+        <div class="hud-stats">
+          <div class="stat-box">
+            <span class="stat-label">COMBO</span>
+            <strong class="stat-val" id="stat-combo">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">KPM</span>
+            <strong class="stat-val" id="stat-kpm">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">准度</span>
+            <strong class="stat-val" id="stat-acc">100%</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="chase-stage" id="chase-stage" aria-label="2D 警匪追逐跑酷舞台">
+        <canvas id="chase-canvas"></canvas>
+        <div class="chase-banner" id="chase-banner"></div>
+      </div>
+    </header>
+
+    <!-- 当前词句展示与反馈区 -->
+    <main class="stage-card" id="stage-card">
+      <div class="stage-header">
+        <div class="word-hanzi" id="word-hanzi">非常方便</div>
+        <div class="effect-toast" id="effect-toast">按亮橙色当前键，或点击绿键体验邻键纠偏</div>
+      </div>
+
+      <div class="syllable-row" id="syllable-row"></div>
+
+      <div class="autocomplete-bar-wrap" id="autocomplete-bar-wrap">
+        <div class="autocomplete-bar-fill" id="autocomplete-bar-fill"></div>
+        <span class="autocomplete-bar-label" id="autocomplete-bar-label">读条补全中</span>
+      </div>
+    </main>
+
+    <!-- 肉鸽卡片效果开关 & 整活道具演示区 -->
+    <section class="deck-card" aria-label="键盘效果控制区">
+      <div class="deck-row deck-toggles" id="deck-toggles">
+        <button type="button" class="chip-btn is-on" data-toggle="lookahead">前瞻</button>
+        <button type="button" class="chip-btn is-on" data-toggle="zoneLeft">左邻 SDFG</button>
+        <button type="button" class="chip-btn" data-toggle="zoneRight">右邻 HJKL</button>
+        <button type="button" class="chip-btn" data-toggle="zoneVowels">元音 EIOU</button>
+        <button type="button" class="chip-btn" data-toggle="forgiveInitials">宽容省键</button>
+        <button type="button" class="chip-btn" data-toggle="fuzzyPinyin">模糊音</button>
+        <button type="button" class="chip-btn" data-toggle="autoComplete">读条补全</button>
+        <button type="button" class="chip-btn" data-toggle="debounce">去抖</button>
+      </div>
+      <div class="deck-row deck-actions">
+        <button type="button" class="action-btn action-fever" id="btn-fever">全场无双 4s</button>
+        <button type="button" class="action-btn action-blackout" id="btn-blackout">关灯无刻 3.5s</button>
+        <button type="button" class="action-btn action-swap" id="btn-swap">双键互换 4s</button>
+        <button type="button" class="action-btn action-banana" id="btn-banana">香蕉皮</button>
+        <button type="button" class="action-btn action-fault" id="btn-fault">坏键盘 4s</button>
+        <button type="button" class="action-btn action-ai" id="btn-ai">AI 秒词</button>
+        <button type="button" class="action-btn action-next" id="btn-next">换词</button>
+      </div>
+    </section>
+
+    <!-- 四色键位图例 + 26 键虚拟键盘底座 -->
+    <section class="keyboard-dock" id="keyboard-dock" aria-label="街机 26 键虚拟键盘">
+      <div class="legend-strip">
+        <span class="legend-item"><i class="dot dot-target"></i>当前</span>
+        <span class="legend-item"><i class="dot dot-neighbor"></i>邻键有效</span>
+        <span class="legend-item"><i class="dot dot-next"></i>下下步</span>
+        <span class="legend-item"><i class="dot dot-swap"></i>互换</span>
+        <span class="legend-item"><i class="dot dot-blackout"></i>无刻</span>
+        <span class="legend-item"><i class="dot dot-fever"></i>无双</span>
+      </div>
+
+      <div class="kb-board" id="kb-board">
+        <div class="kb-row kb-row-1" data-row="0"></div>
+        <div class="kb-row kb-row-2" data-row="1"></div>
+        <div class="kb-row kb-row-3" data-row="2"></div>
+        <div class="key-bubble" id="key-bubble" aria-hidden="true">A</div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/js/arena_kb.js?v=3"></script>
+</body>
+</html>

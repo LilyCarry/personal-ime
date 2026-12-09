@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="theme-color" content="#F6F1E7" />
+  <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
+  <link rel="stylesheet" href="/static/css/arena.css?v=2" />
+</head>
+<body>
+  <div class="arena-root" id="arena-root">
+    <!-- 微信浏览器非阻断提示条 -->
+    <div class="wx-banner is-hidden" id="wx-banner" role="status">
+      <span class="wx-banner-text">检测到微信内置浏览器，建议复制短网址到系统浏览器打开以获得完整震动与全屏体验</span>
+      <button type="button" class="wx-close-btn" id="btn-wx-close" aria-label="关闭提示">x</button>
+    </div>
+
+    <!-- 1. 大厅主视图 -->
+    <section class="view-screen is-active" id="view-lobby" aria-label="大厅入口">
+      <header class="lobby-topbar">
+        <div class="brand-cluster">
+          <span class="pill-badge">厚德大道 ARENA</span>
+          <span class="online-pill" id="online-pill">在线 38 人</span>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="btn-open-guide" title="玩法引导">?</button>
+          <a class="corner-link" href="/play">原版诊断</a>
+        </div>
+      </header>
+
+      <!-- 上半屏：动态厚德大道背景 + 身份与出战卡片 -->
+      <div class="lobby-hero">
+        <canvas id="lobby-map-canvas" aria-hidden="true"></canvas>
+        <div class="hero-card">
+          <div class="nick-row">
+            <label class="nick-label" for="nickname-input">参赛昵称</label>
+            <div class="nick-input-wrap" id="nick-input-wrap">
+              <input
+                id="nickname-input"
+                type="text"
+                maxlength="12"
+                placeholder="输入昵称（将同步至大屏榜单）"
+                autocomplete="off"
+                enterkeyhint="done"
+              />
+              <span class="rank-badge" id="my-rank-badge">未上榜</span>
+            </div>
+            <p class="nick-error is-hidden" id="nick-error" role="alert"></p>
+          </div>
+
+          <div class="role-row" role="radiogroup" aria-label="阵营偏好">
+            <button type="button" class="role-btn is-selected" data-role="auto">快速匹配</button>
+            <button type="button" class="role-btn" data-role="police">想当警察</button>
+            <button type="button" class="role-btn" data-role="thief">想当小偷</button>
+          </div>
+
+          <button type="button" class="primary-cta" id="btn-quick-play">
+            <span class="cta-main">立刻开追（20s 1v1）</span>
+            <span class="cta-sub">3秒无真人自动接入幽灵分身</span>
+          </button>
+
+          <div class="deck-strip">
+            <div class="deck-strip-head">
+              <span class="deck-title">当前肉鸽卡槽 (4被动+1主动)</span>
+              <button type="button" class="mini-reset-btn" id="btn-reset-deck">清空卡槽</button>
+            </div>
+            <div class="deck-pills" id="lobby-deck-pills"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 下半屏：实时风云榜（点空闲约战 / 点激战观战踢馆） -->
+      <div class="lobby-board">
+        <div class="board-head">
+          <span class="board-title">实时风云榜 · 点空闲约战 / 点激战观战踢馆</span>
+          <button type="button" class="sim-btn" id="btn-sim-challenge">模拟被踢馆</button>
+        </div>
+        <div class="board-list" id="lobby-board-list"></div>
+      </div>
+    </section>
+
+    <!-- 2. 0~3秒匹配雷达遮罩 -->
+    <section class="view-screen view-matching" id="view-matching" aria-label="匹配中">
+      <div class="matching-card">
+        <div class="radar-ring">
+          <div class="radar-core" id="matching-badge">搜索对手</div>
+        </div>
+        <h2 class="matching-title" id="matching-title">正在匹配在线同学...</h2>
+        <p class="matching-sub" id="matching-sub">优先满足你的阵营偏好，3秒未匹配则接入幽灵分身</p>
+
+        <div class="vs-box is-hidden" id="matching-vs-box">
+          <div class="vs-side is-police">
+            <span class="vs-role">警察</span>
+            <strong id="vs-police-name">-</strong>
+          </div>
+          <span class="vs-mid">VS</span>
+          <div class="vs-side is-thief">
+            <span class="vs-role">小偷</span>
+            <strong id="vs-thief-name">-</strong>
+          </div>
+        </div>
+
+        <button type="button" class="ghost-btn" id="btn-cancel-match">取消返回大厅</button>
+      </div>
+    </section>
+
+    <!-- 3. 2.5D 实时观战 + 排队踢馆视图 -->
+    <section class="view-screen view-spectate" id="view-spectate" aria-label="观战房间">
+      <header class="spectate-topbar">
+        <div class="spectate-title-wrap">
+          <span class="live-pill">观战中</span>
+          <span class="spectate-title" id="spectate-title">#1 林同学(警) vs #4 赵同学(匪)</span>
+        </div>
+        <button type="button" class="mini-nav-btn" id="btn-leave-spectate">返回大厅</button>
+      </header>
+
+      <div class="spectate-stage-box">
+        <canvas id="spectate-canvas"></canvas>
+        <div class="spectate-banner is-hidden" id="spectate-banner"></div>
+      </div>
+
+      <div class="spectate-panel">
+        <div class="spectate-info-row">
+          <div class="spectate-fighter">
+            <span class="fighter-role role-p">追击警察</span>
+            <strong id="spec-police-info">#1 林同学 · 4连胜</strong>
+          </div>
+          <div class="spectate-fighter">
+            <span class="fighter-role role-t">逃跑小偷</span>
+            <strong id="spec-thief-info">#4 赵同学 · 2连胜</strong>
+          </div>
+        </div>
+
+        <div class="queue-card" id="spec-queue-card">
+          <div class="queue-status">
+            <span class="queue-label" id="spec-queue-status">当前场边排队：1 人</span>
+            <span class="queue-hint" id="spec-queue-hint">房内胜者抽完肉鸽卡后，可立即确认接你的踢馆</span>
+          </div>
+          <div class="queue-actions">
+            <button type="button" class="primary-cta compact" id="btn-queue-challenge">预约下局踢馆</button>
+            <button type="button" class="ghost-btn is-hidden" id="btn-cancel-queue">取消排队</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 20秒 1v1 对战视图 -->
+    <section class="view-screen view-match" id="view-match" aria-label="对战舞台">
+      <header class="match-hud">
+        <div class="match-hud-top">
+          <div class="match-role-wrap">
+            <span class="role-tag" id="match-role-tag">我是警察</span>
+            <span class="match-vs-label" id="match-vs-label">追击 对手</span>
+          </div>
+          <div class="match-stats">
+            <span class="m-stat">连击 <strong id="match-combo">0</strong></span>
+            <span class="m-stat">准度 <strong id="match-acc">100%</strong></span>
+            <button type="button" class="mini-quit-btn" id="btn-quit-match">退赛</button>
+          </div>
+        </div>
+        <div class="match-canvas-wrap">
+          <canvas id="match-canvas"></canvas>
+          <div class="match-result-banner is-hidden" id="match-result-banner"></div>
+        </div>
+      </header>
+
+      <main class="match-prompt-card">
+        <div class="prompt-head">
+          <span class="prompt-hanzi" id="match-hanzi">准备发车</span>
+          <span class="prompt-toast" id="match-toast">按亮橙色当前键推进</span>
+        </div>
+        <div class="prompt-syllables" id="match-syllables"></div>
+        <div class="match-skill-row">
+          <div class="auto-bar-wrap" id="match-auto-wrap">
+            <div class="auto-bar-fill" id="match-auto-fill"></div>
+            <span class="auto-bar-text" id="match-auto-text">读条补全待命</span>
+          </div>
+          <button type="button" class="active-skill-btn" id="btn-use-active" disabled>
+            <span id="active-skill-name">无主动道具</span>
+            <small id="active-skill-charge">0/6 连击</small>
+          </button>
+        </div>
+      </main>
+
+      <section class="kb-dock" id="match-kb-dock" aria-label="26键虚拟键盘">
+        <div class="kb-legend">
+          <span><i class="dot dot-target"></i>当前</span>
+          <span><i class="dot dot-neighbor"></i>邻键绿区</span>
+          <span><i class="dot dot-next"></i>下下步</span>
+          <span><i class="dot dot-swap"></i>互换</span>
+          <span><i class="dot dot-black"></i>无刻</span>
+          <span><i class="dot dot-fever"></i>无双</span>
+        </div>
+        <div class="kb-rows" id="match-kb-rows"></div>
+      </section>
+    </section>
+
+    <!-- 5. 赛后 3D 肉鸽抽卡视图 -->
+    <section class="view-screen view-draft" id="view-draft" aria-label="赛后抽卡">
+      <div class="draft-stage" id="draft-stage">
+        <canvas id="draft-fx-canvas"></canvas>
+        <div class="draft-top">
+          <div class="settlement-banner" id="draft-banner">抓获胜出 · 3选1</div>
+          <div class="slot-dock" id="draft-slot-dock"></div>
+          <div class="countdown-track"><div id="draft-countdown-fill"></div></div>
+        </div>
+        <div class="card-arena" id="draft-card-arena">
+          <div class="pick-backdrop" id="draft-pick-backdrop"></div>
+          <canvas id="draft-ray-canvas"></canvas>
+          <div class="card-grid" id="draft-card-grid"></div>
+        </div>
+        <div class="draft-bottom">
+          <div class="mini-kb" id="draft-mini-kb"></div>
+          <div class="draft-bottom-actions">
+            <span class="draft-status-text" id="draft-status-text">防误触锁 350ms...</span>
+            <button type="button" class="ghost-btn compact" id="btn-draft-skip">跳过(+15分)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="draft-after-actions" id="draft-after-actions">
+        <button type="button" class="primary-cta compact" id="btn-draft-rematch">继续匹配下一局</button>
+        <button type="button" class="ghost-btn" id="btn-draft-lobby">返回大厅</button>
+      </div>
+    </section>
+
+    <!-- 弹窗 A：首次进入 3 键交互微引导 -->
+    <div class="modal-backdrop is-hidden" id="modal-guide" role="dialog" aria-modal="true" aria-label="新手试敲引导">
+      <div class="modal-sheet guide-sheet">
+        <div class="modal-head">
+          <span class="pill-badge">10 秒上手 · 厚德大道追逐战</span>
+          <button type="button" class="mini-nav-btn" id="btn-guide-skip">跳过</button>
+        </div>
+
+        <div class="guide-rules-row">
+          <div class="guide-rule-chip">
+            <strong>1. 20秒追逃</strong>
+            <span>敲对推进；警察撞上即抓，小偷撑住即逃</span>
+          </div>
+          <div class="guide-rule-chip">
+            <strong>2. 四色照敲</strong>
+            <span>橙当前、绿邻键免误触、蓝框预告下下步</span>
+          </div>
+          <div class="guide-rule-chip">
+            <strong>3. 肉鸽整活</strong>
+            <span>赛后3D抽卡，解锁邻键扩展或丢香蕉皮</span>
+          </div>
+        </div>
+
+        <div class="guide-tryout-box">
+          <div class="guide-tryout-head">
+            <span>试敲 3 键（P - A - O = 跑）体验震动起跑</span>
+            <strong id="guide-progress">0 / 3</strong>
+          </div>
+          <div class="guide-mini-track">
+            <div class="mini-runner is-police" id="guide-police-icon">警</div>
+            <div class="mini-runner is-thief" id="guide-thief-icon">匪</div>
+            <div class="mini-track-line"></div>
+          </div>
+          <div class="guide-prompt" id="guide-prompt">请点按下方高亮橙键：<strong id="guide-target-letter">P</strong></div>
+          <div class="guide-keys" id="guide-keys"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 B：约战发送中 / 收到场边踢馆邀请（带挑战者当前排名） -->
+    <div class="modal-backdrop is-hidden" id="modal-challenge" role="dialog" aria-modal="true" aria-label="踢馆邀请">
+      <div class="modal-sheet challenge-sheet">
+        <div class="modal-head">
+          <span class="pill-badge is-hot" id="challenge-badge">场边踢馆邀请</span>
+          <span class="countdown-tag" id="challenge-timer">5.0s</span>
+        </div>
+        <div class="challenger-profile">
+          <div class="challenger-rank" id="challenger-rank">#2</div>
+          <div class="challenger-meta">
+            <strong class="challenger-name" id="challenger-name">陈同学</strong>
+            <span class="challenger-stats" id="challenger-stats">当前第 2 名 · 3 连胜</span>
+          </div>
+        </div>
+        <p class="challenge-desc" id="challenge-desc">已在观战席排队等待向你发起 20 秒厚德大道 1v1 踢馆</p>
+        <div class="challenge-bar"><div id="challenge-bar-fill"></div></div>
+        <div class="challenge-actions" id="challenge-actions">
+          <button type="button" class="primary-cta compact" id="btn-accept-challenge">立刻接战</button>
+          <button type="button" class="ghost-btn" id="btn-decline-challenge">婉拒顺延</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/arena_entry.js?v=3"></script>
+</body>
+</html>

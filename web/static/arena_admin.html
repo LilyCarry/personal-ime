@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F6F9" />
+  <title>厚德大道 Arena | 运营与实时控制台</title>
+  <link rel="stylesheet" href="/static/css/arena_admin.css?v=1" />
+</head>
+<body>
+  <!-- 全局提示横幅 -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- 1. 口令鉴权门禁 -->
+  <main class="auth-gate" id="auth-gate" aria-label="管理员登录">
+    <section class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-tag">OPS CONSOLE</span>
+        <span class="brand-sub">PERSONAL-IME</span>
+      </div>
+      <h1 class="auth-title">厚德大道 Arena 控制台</h1>
+      <p class="auth-desc">
+        用于现场活动控场、AI 机器人调度、实时榜单维护以及肉鸽卡池概率热更新。请输入服务端配置的管理员口令。
+      </p>
+
+      <form class="auth-form" id="auth-form" autocomplete="off">
+        <label class="field-label" for="admin-token-input">管理员口令 (X-Admin-Token)</label>
+        <div class="token-input-group">
+          <input
+            id="admin-token-input"
+            type="password"
+            class="text-input"
+            placeholder="请输入管理员口令"
+            autocomplete="current-password"
+            aria-label="管理员口令"
+          />
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            id="btn-toggle-token"
+            aria-label="显示或隐藏口令"
+          >显示</button>
+        </div>
+
+        <div class="auth-error is-hidden" id="auth-error" role="alert"></div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="btn-auth-submit">
+          验证并进入控制台
+        </button>
+      </form>
+
+      <div class="auth-footer-links">
+        <a href="/arena" class="nav-link">返回赛场大厅 (/arena)</a>
+        <a href="/present" class="nav-link">大屏展示 (/present)</a>
+        <a href="/play" class="nav-link">原版诊断 (/play)</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- 2. 主控制台 -->
+  <div class="console-shell is-hidden" id="console-shell">
+    <!-- 顶部导航栏 -->
+    <header class="topbar" aria-label="控制台顶部导航">
+      <div class="topbar-left">
+        <div class="logo-cluster">
+          <span class="brand-tag">ARENA OPS</span>
+          <strong class="topbar-title">厚德大道运营控制台</strong>
+        </div>
+        <span class="sync-stamp" id="sync-stamp">未同步</span>
+      </div>
+
+      <nav class="topbar-nav" aria-label="外部页面导航">
+        <a class="nav-pill" href="/arena" target="_blank" rel="noopener">赛场大厅 /arena</a>
+        <a class="nav-pill" href="/present" target="_blank" rel="noopener">大屏展示 /present</a>
+        <a class="nav-pill" href="/play" target="_blank" rel="noopener">原版诊断 /play</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <label class="auto-refresh-toggle" for="auto-refresh-checkbox" title="每 3 秒自动拉取最新数据">
+          <input type="checkbox" id="auto-refresh-checkbox" checked />
+          <span class="toggle-dot" aria-hidden="true"></span>
+          <span>3s 自动刷新</span>
+        </label>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-manual-refresh" aria-label="立即刷新数据">
+          立即刷新
+        </button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="btn-logout" aria-label="退出登录">
+          退出登录
+        </button>
+      </div>
+    </header>
+
+    <!-- 顶部 KPI 指标栏 -->
+    <section class="kpi-grid" aria-label="实时关键指标">
+      <article class="kpi-card">
+        <div class="kpi-label">真人在线</div>
+        <div class="kpi-value" id="kpi-human-online">0</div>
+        <div class="kpi-sub" id="kpi-human-sub">总在线 0 · 排队 0</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">活跃机器人</div>
+        <div class="kpi-value" id="kpi-bots">0 / 0</div>
+        <div class="kpi-sub" id="kpi-bots-sub">启用中 / 总部署数</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">进行中房间</div>
+        <div class="kpi-value" id="kpi-rooms">0</div>
+        <div class="kpi-sub" id="kpi-rooms-sub">完赛 0 场 · 观战大屏 0</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">200ms Tick p95</div>
+        <div class="kpi-value" id="kpi-tick-p95">0.0 ms</div>
+        <div class="kpi-sub" id="kpi-tick-sub">峰值 0.0 ms · 丢帧 0</div>
+      </article>
+      <article class="kpi-card kpi-card-accent">
+        <div class="kpi-label">Boss 总伤害</div>
+        <div class="kpi-value" id="kpi-boss-damage">0</div>
+        <div class="kpi-sub" id="kpi-msg-sub">收发 0 / 0 条消息</div>
+      </article>
+    </section>
+
+    <!-- 主分页标签栏 -->
+    <div class="tabs-bar" role="tablist" aria-label="控制台功能区">
+      <button
+        type="button"
+        class="tab-btn is-active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-bots"
+        id="tab-btn-bots"
+        data-tab="bots"
+      >
+        机器人管理
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-board"
+        id="tab-btn-board"
+        data-tab="board"
+      >
+        榜单与房间
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-config"
+        id="tab-btn-config"
+        data-tab="config"
+      >
+        概率与规则
+      </button>
+    </div>
+
+    <!-- Tab 1: 机器人管理 -->
+    <section class="tab-panel is-active" id="panel-bots" role="tabpanel" aria-labelledby="tab-btn-bots">
+      <div class="panel-grid-bots">
+        <!-- 创建机器人表单 -->
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">投放 AI 陪跑机器人</h2>
+              <p class="card-desc">支持自定义昵称、预设打字性格、目标速度及失误率，立即加入大厅或匹配池。</p>
+            </div>
+          </div>
+
+          <form class="bot-create-form" id="bot-create-form">
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="field-label" for="bot-nickname">机器人昵称 (留空自动分配)</label>
+                <input
+                  id="bot-nickname"
+                  type="text"
+                  maxlength="16"
+                  class="text-input"
+                  placeholder="例如：摸鱼小助手"
+                />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="bot-role-pref">阵营偏好</label>
+                <select id="bot-role-pref" class="select-input">
+                  <option value="auto">自动补位 (auto)</option>
+                  <option value="police">警察 (police)</option>
+                  <option value="thief">小偷 (thief)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label class="field-label" for="bot-persona">AI 性格预设</label>
+              <select id="bot-persona" class="select-input">
+                <option value="chill">摸鱼 (chill · 3.4 cps / 9% 失误)</option>
+                <option value="balanced" selected>均衡 (balanced · 5.4 cps / 6% 失误)</option>
+                <option value="sweaty">卷王 (sweaty · 7.8 cps / 2% 失误)</option>
+                <option value="chaos">整活 (chaos · 5.8 cps / 8% 失误)</option>
+                <option value="custom">自定义参数 (custom)</option>
+              </select>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <div class="range-head">
+                  <label class="field-label" for="bot-skill-cps">打字速度 (skill_cps)</label>
+                  <span class="range-val" id="bot-skill-cps-val">5.4 cps</span>
+                </div>
+                <input
+                  id="bot-skill-cps"
+                  type="range"
+                  min="2.0"
+                  max="10.0"
+                  step="0.1"
+                  value="5.4"
+                  class="range-input"
+                />
+              </div>
+
+              <div class="form-field">
+                <div class="range-head">
+                  <label class="field-label" for="bot-typo-rate">失误率 (typo_rate)</label>
+                  <span class="range-val" id="bot-typo-rate-val">6%</span>
+                </div>
+                <input
+                  id="bot-typo-rate"
+                  type="range"
+                  min="0"
+                  max="25"
+                  step="1"
+                  value="6"
+                  class="range-input"
+                />
+              </div>
+            </div>
+
+            <div class="form-inline-footer">
+              <label class="checkbox-label" for="bot-auto-queue">
+                <input type="checkbox" id="bot-auto-queue" checked />
+                <span>创建后自动加入匹配队列 (auto_queue)</span>
+              </label>
+              <button type="submit" class="btn btn-primary" id="btn-create-bot">
+                创建单个机器人
+              </button>
+            </div>
+          </form>
+
+          <div class="divider"></div>
+
+          <div class="batch-bar">
+            <span class="batch-label">批量快捷部署：</span>
+            <div class="batch-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-spawn-5">
+                +5 教室机器人
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-spawn-10">
+                +10 陪跑机器人
+              </button>
+              <button type="button" class="btn btn-danger btn-sm" id="btn-clear-bots">
+                清空全部机器人
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 在线机器人实时列表 -->
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">机器人实时队列 (<span id="bot-table-count">0</span>)</h2>
+              <p class="card-desc">支持实时调节速度、切换启用状态或自动排队，即时生效无需重启服务。</p>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" aria-label="机器人列表">
+              <thead>
+                <tr>
+                  <th>ID / 昵称</th>
+                  <th>状态</th>
+                  <th>阵营</th>
+                  <th>速度 / 失误</th>
+                  <th>积分 / 战绩</th>
+                  <th>开关控制</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="bots-tbody">
+                <tr>
+                  <td colspan="7" class="empty-cell">暂无机器人，请在左侧创建或批量投放。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Tab 2: 榜单与房间 -->
+    <section class="tab-panel" id="panel-board" role="tabpanel" aria-labelledby="tab-btn-board">
+      <!-- 危险清榜控制栏 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">榜单清理与现场重置</h2>
+            <p class="card-desc">所有清榜操作均需二次确认。重置 Arena 榜单会同步清零 Boss 总伤害与完赛统计。</p>
+          </div>
+          <div class="reset-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-arena-keep">
+              清 Arena 榜 (保留机器人)
+            </button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-arena-all">
+              清 Arena 榜 (全清含机器人)
+            </button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-legacy">
+              清原版 /play 诊断榜
+            </button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-reset-both">
+              一键双榜全清
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <!-- 进行中房间 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">进行中对局房间 (<span id="rooms-table-count">0</span>)</h2>
+            <p class="card-desc">实时显示警匪双方赛道位置、剩余倒计时及观战 / 整活道具释放次数。</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" aria-label="进行中对局房间">
+            <thead>
+              <tr>
+                <th>房间 ID</th>
+                <th>警察 vs 小偷</th>
+                <th>赛道进度 (米)</th>
+                <th>剩余时间</th>
+                <th>观战 / 道具次数</th>
+              </tr>
+            </thead>
+            <tbody id="rooms-tbody">
+              <tr>
+                <td colspan="5" class="empty-cell">当前没有正在进行的对局房间。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- Arena 实时风云榜 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Arena 实时风云榜 (<span id="arena-lb-count">0</span>)</h2>
+            <p class="card-desc">支持管理员对异常玩家改分、调整胜负连胜场次、清空肉鸽卡槽或踢出榜单。</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" aria-label="Arena 实时风云榜">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>昵称</th>
+                <th>积分</th>
+                <th>胜 / 负 / 连胜</th>
+                <th>当前状态</th>
+                <th>卡槽摘要</th>
+                <th>管理操作</th>
+              </tr>
+            </thead>
+            <tbody id="arena-lb-tbody">
+              <tr>
+                <td colspan="7" class="empty-cell">暂无在线或历史玩家记录。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- 原版 /play 诊断榜单 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">原版 /play 诊断榜单 (总计 <span id="legacy-lb-total">0</span> 条)</h2>
+            <p class="card-desc">来自 /play 输入法诊断赛道的持久化历史成绩记录。</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" aria-label="原版诊断榜单">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>昵称</th>
+                <th>CPM</th>
+                <th>准确率</th>
+                <th>综合得分</th>
+                <th>AI 称号与规则</th>
+                <th>提交时间</th>
+              </tr>
+            </thead>
+            <tbody id="legacy-lb-tbody">
+              <tr>
+                <td colspan="7" class="empty-cell">暂无原版诊断记录。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- Tab 3: 概率与规则 -->
+    <section class="tab-panel" id="panel-config" role="tabpanel" aria-labelledby="tab-btn-config">
+      <!-- 配置持久化总控条 -->
+      <article class="card config-toolbar-card">
+        <div class="config-toolbar">
+          <div class="config-toolbar-left">
+            <label class="checkbox-label" for="config-persist-checkbox">
+              <input type="checkbox" id="config-persist-checkbox" checked />
+              <span>持久化写入 JSON 文件 (drop_rates.json / cards.json / rules.json)</span>
+            </label>
+          </div>
+          <div class="config-toolbar-right">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-config">
+              从服务端重新读取
+            </button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-defaults">
+              恢复默认配置
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <!-- 1. 抽卡池概率配置 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">抽卡池概率与保底机制 (drop_rates.json)</h2>
+            <p class="card-desc">每个卡池的 A / S / SS / SSR 概率总和必须严格等于 100%。支持保存后即时生效。</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-save-drop-rates">
+            保存概率配置
+          </button>
+        </div>
+
+        <div class="pools-grid">
+          <!-- 赢家强化池 -->
+          <div class="sub-card" data-pool="winner">
+            <div class="sub-card-head">
+              <div>
+                <h3 class="sub-card-title">赢家强化池 (winner, 3选1)</h3>
+                <span class="sum-badge" id="sum-badge-winner">当前总和: 100%</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-normalize" data-pool="winner">
+                一键归一化至 100%
+              </button>
+            </div>
+
+            <div class="tier-prob-grid">
+              <div class="form-field">
+                <label class="field-label" for="prob-winner-A">A 级 (%)</label>
+                <input id="prob-winner-A" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="winner" data-tier="A" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-winner-S">S 级 (%)</label>
+                <input id="prob-winner-S" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="winner" data-tier="S" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-winner-SS">SS 级 (%)</label>
+                <input id="prob-winner-SS" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="winner" data-tier="SS" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-winner-SSR">SSR 级 (%)</label>
+                <input id="prob-winner-SSR" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="winner" data-tier="SSR" />
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="field-label" for="mul-winner-ime">辅助类倍率 (ime_assist)</label>
+                <input id="mul-winner-ime" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="mul-winner-chaos">整活类倍率 (chaos)</label>
+                <input id="mul-winner-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 败者复仇池 -->
+          <div class="sub-card" data-pool="loser_revenge">
+            <div class="sub-card-head">
+              <div>
+                <h3 class="sub-card-title">败者复仇池 (loser_revenge, 2选1)</h3>
+                <span class="sum-badge" id="sum-badge-loser_revenge">当前总和: 100%</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-normalize" data-pool="loser_revenge">
+                一键归一化至 100%
+              </button>
+            </div>
+
+            <div class="tier-prob-grid">
+              <div class="form-field">
+                <label class="field-label" for="prob-loser-A">A 级 (%)</label>
+                <input id="prob-loser-A" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="loser_revenge" data-tier="A" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-loser-S">S 级 (%)</label>
+                <input id="prob-loser-S" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="loser_revenge" data-tier="S" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-loser-SS">SS 级 (%)</label>
+                <input id="prob-loser-SS" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="loser_revenge" data-tier="SS" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-loser-SSR">SSR 级 (%)</label>
+                <input id="prob-loser-SSR" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="loser_revenge" data-tier="SSR" />
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="field-label" for="mul-loser-ime">辅助类倍率 (ime_assist)</label>
+                <input id="mul-loser-ime" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="mul-loser-chaos">整活类倍率 (chaos)</label>
+                <input id="mul-loser-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 橡皮筋动态补偿 + 保底参数 -->
+        <div class="rubber-section">
+          <h3 class="section-subtitle">橡皮筋动态补偿 (rubber_banding) 与抽卡保底 (rules)</h3>
+          <div class="rubber-grid">
+            <div class="sub-card">
+              <h4 class="mini-title">榜后 50% 弱势补偿 (rank_bottom_50_pct)</h4>
+              <div class="form-field">
+                <label class="field-label" for="rb-bottom-chaos">chaos_weight_mul</label>
+                <input id="rb-bottom-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+              <div class="delta-grid">
+                <div class="form-field">
+                  <label class="field-label" for="rb-bottom-dA">dA</label>
+                  <input id="rb-bottom-dA" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-bottom-dS">dS</label>
+                  <input id="rb-bottom-dS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-bottom-dSS">dSS</label>
+                  <input id="rb-bottom-dSS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-bottom-dSSR">dSSR</label>
+                  <input id="rb-bottom-dSSR" type="number" step="1" class="text-input" />
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <h4 class="mini-title">2 连败以上反制保底 (lose_streak_2_plus)</h4>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-chaos">chaos_weight_mul</label>
+                  <input id="rb-lose-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-min-tier">保底最低品质</label>
+                  <select id="rb-lose-min-tier" class="select-input">
+                    <option value="A">A</option>
+                    <option value="S">S</option>
+                    <option value="SS">SS</option>
+                    <option value="SSR">SSR</option>
+                  </select>
+                </div>
+              </div>
+              <div class="delta-grid">
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-dA">dA</label>
+                  <input id="rb-lose-dA" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-dS">dS</label>
+                  <input id="rb-lose-dS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-dSS">dSS</label>
+                  <input id="rb-lose-dSS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-lose-dSSR">dSSR</label>
+                  <input id="rb-lose-dSSR" type="number" step="1" class="text-input" />
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <h4 class="mini-title">3 连胜领跑防雪球 (win_streak_3_plus)</h4>
+              <div class="form-field">
+                <label class="field-label" for="rb-win-chaos">chaos_weight_mul</label>
+                <input id="rb-win-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+              <div class="delta-grid">
+                <div class="form-field">
+                  <label class="field-label" for="rb-win-dA">dA</label>
+                  <input id="rb-win-dA" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-win-dS">dS</label>
+                  <input id="rb-win-dS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-win-dSS">dSS</label>
+                  <input id="rb-win-dSS" type="number" step="1" class="text-input" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="rb-win-dSSR">dSSR</label>
+                  <input id="rb-win-dSSR" type="number" step="1" class="text-input" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pity-grid">
+            <div class="form-field">
+              <label class="field-label" for="dr-pity-rounds">SSR 保底触发轮次 (ssr_pity_after_rounds)</label>
+              <input id="dr-pity-rounds" type="number" min="0" max="50" step="1" class="text-input" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="dr-pity-mul">SSR 保底倍率 (ssr_pity_multiplier)</label>
+              <input id="dr-pity-mul" type="number" min="1" max="20" step="0.1" class="text-input" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="dr-max-ssr">单轮最多 SSR 数 (max_ssr_per_draft)</label>
+              <input id="dr-max-ssr" type="number" min="0" max="3" step="1" class="text-input" />
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. 蒙特卡洛 1000 次抽卡模拟器 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">蒙特卡洛抽卡模拟器</h2>
+            <p class="card-desc">基于服务端当前生效配置执行 N 次模拟抽卡，验证实际出货分布与 Top 8 高频卡牌。</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-run-sim">
+            运行 1000 次模拟
+          </button>
+        </div>
+
+        <div class="sim-controls">
+          <div class="form-field">
+            <label class="field-label" for="sim-pool">目标卡池</label>
+            <select id="sim-pool" class="select-input">
+              <option value="winner">赢家强化池 (winner)</option>
+              <option value="loser_revenge">败者复仇池 (loser_revenge)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="sim-iterations">模拟次数 (100..5000)</label>
+            <input id="sim-iterations" type="number" min="100" max="5000" step="100" value="1000" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="sim-rounds-ssr">未出 SSR 轮次 (rounds_since_ssr)</label>
+            <input id="sim-rounds-ssr" type="number" min="0" max="20" step="1" value="0" class="text-input" />
+          </div>
+          <div class="sim-flags">
+            <label class="checkbox-label" for="sim-bottom-half">
+              <input type="checkbox" id="sim-bottom-half" />
+              <span>榜后 50%</span>
+            </label>
+            <label class="checkbox-label" for="sim-lose-streak">
+              <input type="checkbox" id="sim-lose-streak" />
+              <span>2 连败以上</span>
+            </label>
+            <label class="checkbox-label" for="sim-win-streak">
+              <input type="checkbox" id="sim-win-streak" />
+              <span>3 连胜领跑</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="sim-results is-hidden" id="sim-results">
+          <div class="sim-meta" id="sim-meta"></div>
+          <div class="sim-results-grid">
+            <div class="sub-card">
+              <h3 class="sub-card-title">品质分布 (Tier %)</h3>
+              <div class="bar-list" id="sim-tier-bars"></div>
+            </div>
+            <div class="sub-card">
+              <h3 class="sub-card-title">类型分布 (辅助 vs 整活)</h3>
+              <div class="bar-list" id="sim-cat-bars"></div>
+            </div>
+          </div>
+          <div class="sub-card sim-top-card-box">
+            <h3 class="sub-card-title">Top 8 命中卡牌</h3>
+            <div class="top-cards-grid" id="sim-top-cards"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 3. 卡牌权重表 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">肉鸽卡牌权重表 (cards.json · <span id="cards-table-count">0</span> 张)</h2>
+            <p class="card-desc">调整单张卡牌的品质分级 (tier) 与抽选权重 (weight)，权重为 0 时等同于暂时禁用该卡。</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-save-cards">
+            保存卡牌权重
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" aria-label="卡牌权重表">
+            <thead>
+              <tr>
+                <th>卡牌 ID</th>
+                <th>名称</th>
+                <th>品质 (Tier)</th>
+                <th>槽位类型</th>
+                <th>类别</th>
+                <th>权重 (Weight)</th>
+                <th>效果说明</th>
+              </tr>
+            </thead>
+            <tbody id="cards-tbody">
+              <tr>
+                <td colspan="7" class="empty-cell">加载中...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- 4. 对局与肉鸽核心规则 -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">对局与肉鸽核心规则 (rules.json)</h2>
+            <p class="card-desc">控制单局时长、赛道长度、警匪初始距离、幽灵接管等待时间以及肉鸽上限。</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-save-rules">
+            保存规则配置
+          </button>
+        </div>
+
+        <div class="rules-grid">
+          <div class="form-field">
+            <label class="field-label" for="rule-round-duration">单局时长秒数 (round_duration_sec, 5..120)</label>
+            <input id="rule-round-duration" type="number" min="5" max="120" step="1" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-initial-gap">警匪初始间距米数 (initial_gap_meters, 2..50)</label>
+            <input id="rule-initial-gap" type="number" min="2" max="50" step="0.5" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-track-length">赛道总长米数 (track_length_meters, 20..300)</label>
+            <input id="rule-track-length" type="number" min="20" max="300" step="1" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-ghost-fallback">幽灵接管等待秒数 (ghost_fallback_sec, 1..15)</label>
+            <input id="rule-ghost-fallback" type="number" min="1" max="15" step="0.5" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-max-passive">最大被动卡槽数 (max_passive_slots, 1..8)</label>
+            <input id="rule-max-passive" type="number" min="1" max="8" step="1" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-max-level">卡牌最高等级 (max_card_level, 1..5)</label>
+            <input id="rule-max-level" type="number" min="1" max="5" step="1" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-speed-cap">速度倍率上限 (speed_multiplier_cap, 1.0..3.0)</label>
+            <input id="rule-speed-cap" type="number" min="1.0" max="3.0" step="0.05" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-skip-bonus">放弃抽卡奖励积分 (skip_draft_bonus_score)</label>
+            <input id="rule-skip-bonus" type="number" min="0" max="200" step="1" class="text-input" />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="rule-bounty-streak">悬赏触发连胜数 (bounty_win_streak)</label>
+            <input id="rule-bounty-streak" type="number" min="1" max="20" step="1" class="text-input" />
+          </div>
+        </div>
+      </article>
+    </section>
+  </div>
+
+  <!-- 玩家信息编辑弹窗 -->
+  <div class="modal-backdrop is-hidden" id="player-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="player-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title" id="player-modal-title">编辑玩家数据</h3>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-close-player-modal" aria-label="关闭弹窗">关闭</button>
+      </div>
+      <form class="modal-form" id="player-edit-form">
+        <input type="hidden" id="edit-player-id" />
+        <div class="form-field">
+          <label class="field-label" for="edit-player-nickname">昵称</label>
+          <input id="edit-player-nickname" type="text" maxlength="16" class="text-input" required />
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label class="field-label" for="edit-player-score">积分 (score)</label>
+            <input id="edit-player-score" type="number" min="0" step="1" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="edit-player-streak">连胜 (win_streak)</label>
+            <input id="edit-player-streak" type="number" min="0" step="1" class="text-input" required />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label class="field-label" for="edit-player-wins">胜场 (wins)</label>
+            <input id="edit-player-wins" type="number" min="0" step="1" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="edit-player-losses">负场 (losses)</label>
+            <input id="edit-player-losses" type="number" min="0" step="1" class="text-input" required />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-player-modal">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-player-modal">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/arena_admin.js?v=1"></script>
+</body>
+</html>

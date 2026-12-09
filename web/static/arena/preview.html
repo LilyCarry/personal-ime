@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>厚德大道 2.5D 美术与肉鸽概率调试台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: #F6F1E7;
+      color: #18181B;
+    }
+    .shell {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      background: #EDE6D6;
+      border: 2px solid #18181B;
+      border-radius: 10px;
+      box-shadow: 3px 3px 0 #18181B;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .pill {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 2px solid #18181B;
+      background: #FACC15;
+      font-size: 12px;
+      font-weight: 900;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .btn {
+      padding: 6px 11px;
+      border-radius: 7px;
+      border: 2px solid #18181B;
+      background: #FFFFFF;
+      color: #18181B;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.1s ease, background-color 0.15s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn.is-active {
+      background: #18181B;
+      color: #FACC15;
+    }
+    .btn.is-accent {
+      background: #FF5A1F;
+      color: #FFFFFF;
+    }
+    .panel {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      background: #FFFFFF;
+      border: 2px solid #18181B;
+      border-radius: 12px;
+      box-shadow: 4px 4px 0 #18181B;
+    }
+    .panel.is-visible { display: flex; }
+    .ctrl-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .stage-box {
+      position: relative;
+      width: 100%;
+      border: 2px solid #18181B;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #F6F1E7;
+    }
+    #map-canvas {
+      display: block;
+      width: 100%;
+      height: 360px;
+    }
+    .rate-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: #EDE6D6;
+      border: 2px solid #18181B;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .rate-chip {
+      padding: 2px 8px;
+      border-radius: 5px;
+      border: 1.5px solid #18181B;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 3D 抽卡舞台（与预览一致） */
+    .draft-stage {
+      position: relative;
+      width: 100%;
+      height: 350px;
+      border: 2px solid #18181B;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #F6F1E7;
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+    }
+    #fx-canvas {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 30;
+    }
+    .draft-top {
+      position: relative;
+      height: 46px;
+      padding: 0 10px;
+      background: #EDE6D6;
+      border-bottom: 2px solid #18181B;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 10;
+    }
+    .settlement-banner {
+      padding: 2px 8px;
+      border: 2px solid #18181B;
+      border-radius: 6px;
+      background: #FACC15;
+      font-size: 12px;
+      font-weight: 900;
+      white-space: nowrap;
+      box-shadow: 2px 2px 0 #18181B;
+    }
+    .slot-dock {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow: hidden;
+    }
+    .slot-pill {
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1.5px solid #18181B;
+      font-size: 12px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+      background: #E7E0D0;
+      color: #78716C;
+    }
+    .slot-replace-target {
+      animation: slot-pulse 0.8s ease-in-out infinite;
+      border-color: #FF5A1F !important;
+      background: #FFEDD5 !important;
+      color: #9A3412 !important;
+      cursor: pointer;
+    }
+    @keyframes slot-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(255, 90, 31, 0.75); }
+      50% { box-shadow: 0 0 0 4px rgba(255, 90, 31, 0.2); }
+    }
+    .countdown-track {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 3px;
+      background: #D6CFC2;
+    }
+    #countdown-fill {
+      height: 100%;
+      width: 100%;
+      background: #FF5A1F;
+    }
+    .card-arena {
+      position: relative;
+      flex: 1;
+      padding: 12px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+    }
+    .pick-backdrop {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+      background: rgba(24, 24, 27, 0);
+      transition: background-color 0.24s ease;
+    }
+    #card-arena.has-picked .pick-backdrop {
+      background: rgba(24, 24, 27, var(--scrim-alpha, 0.45));
+    }
+    #ray-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 12;
+    }
+    .card-grid {
+      width: 100%;
+      max-width: 520px;
+      height: 216px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .card-grid.is-two {
+      max-width: 340px;
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .card-wrap {
+      position: relative;
+      z-index: 2;
+      perspective: 960px;
+      cursor: pointer;
+      height: 100%;
+      width: 100%;
+      will-change: transform, opacity;
+    }
+    .card-charge-box {
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+    }
+    .card-wrap.is-picked {
+      z-index: 20;
+    }
+    .card-wrap.is-picked .card-charge-box {
+      transform: translateY(-6px) scale(1.09);
+    }
+    .card-wrap.is-dimmed {
+      z-index: 1;
+      pointer-events: none;
+    }
+    .card-wrap.is-dimmed .card-charge-box {
+      opacity: 0.14;
+      transform: translateY(18px) scale(0.84);
+    }
+    .card-wrap.is-dimmed .card-front {
+      filter: grayscale(92%) brightness(0.62) blur(1.2px);
+      box-shadow: none !important;
+    }
+    .card-wrap.is-dimmed .card-front-holo,
+    .card-wrap.is-dimmed .card-shimmer::after {
+      animation: none !important;
+      opacity: 0 !important;
+    }
+    .stage-slam { animation: stage-slam 0.14s ease-out; }
+    @keyframes stage-slam {
+      0% { transform: translate(0, 0); }
+      30% { transform: translate(-2px, 3px); }
+      65% { transform: translate(2px, -2px); }
+      100% { transform: translate(0, 0); }
+    }
+    .card-inner {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      transition: none;
+    }
+    .card-front { transform: rotateY(180deg); }
+    .card-wrap.is-flipped .card-inner { transform: rotateY(180deg); }
+    .card-face {
+      position: absolute;
+      inset: 0;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .card-back {
+      border: 2px solid #18181B;
+      background: #18181B;
+      color: #FACC15;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      box-shadow: 3px 3px 0 rgba(24,24,27,0.25);
+    }
+    .card-front { padding: 3.5px; }
+    .card-front-body {
+      position: relative;
+      z-index: 2;
+      height: 100%;
+      width: 100%;
+      border-radius: 7px;
+      border: 2px solid #18181B;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .rarity-ssr .card-front-holo {
+      position: absolute;
+      inset: -65%;
+      background: conic-gradient(from 0deg, #FF5A1F, #FACC15, #4ADE80, #38BDF8, #A855F7, #FF5A1F);
+      animation: holo-spin 2.4s linear infinite;
+      z-index: 0;
+    }
+    @keyframes holo-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .card-shimmer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 6;
+    }
+    .card-shimmer::after {
+      content: "";
+      position: absolute;
+      top: -40%; left: -95%;
+      width: 55%; height: 185%;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.78), transparent);
+      transform: skewX(-24deg);
+      opacity: 0;
+    }
+    .is-flipped.rarity-s .card-shimmer::after {
+      animation: shimmer-once 0.72s ease-out 0.1s forwards;
+    }
+    .is-flipped.rarity-ss .card-shimmer::after,
+    .is-flipped.rarity-ssr .card-shimmer::after {
+      animation: shimmer-loop 2.1s ease-in-out 0.08s infinite;
+    }
+    @keyframes shimmer-once {
+      0% { left: -95%; opacity: 0; }
+      35% { opacity: 0.92; }
+      100% { left: 155%; opacity: 0; }
+    }
+    @keyframes shimmer-loop {
+      0% { left: -95%; opacity: 0; }
+      25% { opacity: 0.95; }
+      55% { left: 155%; opacity: 0; }
+      100% { left: 155%; opacity: 0; }
+    }
+    .arena-card-flyer {
+      pointer-events: none;
+      position: fixed;
+      z-index: 60;
+      width: 84px;
+      height: 28px;
+      border-radius: 6px;
+      border: 2px solid #18181B;
+      color: #18181B;
+      font-size: 12px;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 2px 2px 0 #18181B;
+    }
+    .draft-bottom {
+      height: 48px;
+      padding: 0 10px;
+      background: #EDE6D6;
+      border-top: 2px solid #18181B;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 10;
+    }
+    .mini-kb {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .mini-kb-row { display: flex; gap: 2px; }
+    .mini-key {
+      position: relative;
+      width: 14px;
+      height: 11px;
+      border-radius: 2px;
+      border: 1px solid #18181B;
+      background: #FFFFFF;
+      box-shadow: 0 1px 0 #18181B;
+      transition: background-color 0.2s ease, transform 0.2s ease;
+    }
+    .mini-key.fx-green { background: #4ADE80; transform: translateY(-1px); }
+    .mini-key.fx-blue { background: #60A5FA; transform: translateY(-1px); }
+    .mini-key.fx-mint { background: #A7F3D0; border-style: dashed; }
+    .mini-key.fx-blackout { background: #18181B; }
+    .mini-key.fx-purple { background: #C084FC; transform: scale(1.06); }
+    .mini-key.fx-gold { background: #FACC15; transform: translateY(-1px); }
+    .mini-key.fx-banana { background: #FEF08A; }
+    .mini-key.fx-red { background: #FCA5A5; }
+
+    /* 卡池总览栅格 */
+    .catalog-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+      gap: 10px;
+    }
+    .catalog-card {
+      padding: 10px;
+      border-radius: 8px;
+      border: 2px solid #18181B;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      box-shadow: 2px 2px 0 #18181B;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="pill">ARENA WORKBENCH</span>
+        <span>厚德大道 2.5D 美术与概率调试台</span>
+      </div>
+      <div class="tabs" id="tab-group">
+        <button type="button" class="btn is-active" data-tab="map">2.5D 地图与角色</button>
+        <button type="button" class="btn" data-tab="draft">3D 抽卡与概率计算</button>
+        <button type="button" class="btn" data-tab="catalog">14卡池与核心数值</button>
+      </div>
+    </header>
+
+    <!-- 面板 1：2.5D 地图 -->
+    <section class="panel is-visible" id="panel-map">
+      <div class="ctrl-row">
+        <div class="btn-group" id="map-view-group">
+          <button type="button" class="btn is-active" data-view="mobile">手机局部视角</button>
+          <button type="button" class="btn" data-view="screen">大屏全景</button>
+          <button type="button" class="btn" data-view="atlas">美术图鉴</button>
+        </div>
+        <div class="btn-group" id="map-fx-group">
+          <button type="button" class="btn is-accent" data-fx="normal">正常</button>
+          <button type="button" class="btn" data-fx="blackout">关灯聚光</button>
+          <button type="button" class="btn" data-fx="banana">香蕉皮</button>
+          <button type="button" class="btn" data-fx="fever">全场无双</button>
+        </div>
+      </div>
+      <div class="stage-box">
+        <canvas id="map-canvas"></canvas>
+      </div>
+    </section>
+
+    <!-- 面板 2：3D 抽卡与概率调试 -->
+    <section class="panel" id="panel-draft">
+      <div class="ctrl-row">
+        <div class="btn-group" id="pool-group">
+          <button type="button" class="btn is-active" data-won="true">赢家池 (3选1)</button>
+          <button type="button" class="btn" data-won="false">败者复仇 (2选1)</button>
+        </div>
+        <div class="btn-group" id="mod-group">
+          <button type="button" class="btn" data-mod="rankBottomHalf">榜后50%补偿</button>
+          <button type="button" class="btn" data-mod="loseStreak2">2连败保底(&gt;=S)</button>
+          <button type="button" class="btn" data-mod="winStreak3">3连胜防雪球</button>
+          <button type="button" class="btn" data-mod="pity4">4局SSR保底(x2)</button>
+        </div>
+      </div>
+
+      <div class="rate-strip" id="rate-strip">加载概率配置中...</div>
+
+      <div class="draft-stage" id="draft-stage">
+        <canvas id="fx-canvas"></canvas>
+        <div class="draft-top">
+          <div class="settlement-banner" id="settlement-banner">赢家结算 11.4s</div>
+          <div class="slot-dock" id="slot-dock"></div>
+          <div class="countdown-track"><div id="countdown-fill"></div></div>
+        </div>
+        <div class="card-arena" id="card-arena">
+          <div class="pick-backdrop" id="pick-backdrop"></div>
+          <canvas id="ray-canvas"></canvas>
+          <div class="card-grid" id="card-grid"></div>
+        </div>
+        <div class="draft-bottom">
+          <div class="mini-kb" id="mini-kb"></div>
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <span id="status-text" style="font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">准备就绪</span>
+            <button type="button" class="btn" id="btn-showcase">演示四档光效</button>
+            <button type="button" class="btn is-accent" id="btn-roll">按概率重抽</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 面板 3：14张卡池与核心规则只读检查 -->
+    <section class="panel" id="panel-catalog">
+      <div class="rate-strip" id="rules-strip">加载规则参数中...</div>
+      <div class="catalog-grid" id="catalog-grid"></div>
+    </section>
+  </div>
+
+  <script type="module">
+    import { createTrackRenderer } from './art/track_renderer.js';
+    import { cardSvgIcon } from './art/props.js';
+    import { createCardVfxEngine } from './art/card_vfx.js';
+    import { computeEffectiveRates, rollDraft } from './logic/draft_roller.js';
+
+    const KB_ROWS = [
+      ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
+      ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'],
+      ['Z', 'X', 'C', 'V', 'B', 'N', 'M']
+    ];
+
+    async function loadJson(path) {
+      const res = await fetch(path);
+      if (!res.ok) throw new Error('Failed to load ' + path);
+      return res.json();
+    }
+
+    const [rulesCfg, cardsCfg, dropRatesCfg, mapCfg, themeCfg] = await Promise.all([
+      loadJson('./config/rules.json'),
+      loadJson('./config/cards.json'),
+      loadJson('./config/drop_rates.json'),
+      loadJson('./config/map_houde.json'),
+      loadJson('./config/theme.json')
+    ]);
+
+    const cardById = Object.fromEntries(cardsCfg.cards.map((c) => [c.id, c]));
+
+    // --------------------------------------------------------------
+    // 标签页切换
+    // --------------------------------------------------------------
+    const tabButtons = Array.from(document.querySelectorAll('#tab-group .btn'));
+    const panels = {
+      map: document.getElementById('panel-map'),
+      draft: document.getElementById('panel-draft'),
+      catalog: document.getElementById('panel-catalog')
+    };
+
+    // --------------------------------------------------------------
+    // 1. 2.5D 地图预览初始化
+    // --------------------------------------------------------------
+    const mapCanvas = document.getElementById('map-canvas');
+    const trackRenderer = createTrackRenderer({ canvas: mapCanvas, mapConfig: mapCfg, themeConfig: themeCfg });
+    const mapState = { viewMode: 'mobile', fxMode: 'normal' };
+
+    document.querySelectorAll('#map-view-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mapState.viewMode = btn.dataset.view;
+        document.querySelectorAll('#map-view-group .btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+      });
+    });
+    document.querySelectorAll('#map-fx-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mapState.fxMode = btn.dataset.fx;
+        document.querySelectorAll('#map-fx-group .btn').forEach((b) => b.classList.toggle('is-accent', b === btn));
+      });
+    });
+    trackRenderer.resize(360);
+
+    // --------------------------------------------------------------
+    // 2. 3D 抽卡与概率调试初始化
+    // --------------------------------------------------------------
+    const draftStage = document.getElementById('draft-stage');
+    const cardArena = document.getElementById('card-arena');
+    const pickBackdrop = document.getElementById('pick-backdrop');
+    const cardGrid = document.getElementById('card-grid');
+    const slotDock = document.getElementById('slot-dock');
+    const bannerEl = document.getElementById('settlement-banner');
+    const rateStrip = document.getElementById('rate-strip');
+    const statusText = document.getElementById('status-text');
+    const countdownFill = document.getElementById('countdown-fill');
+    const miniKbEl = document.getElementById('mini-kb');
+
+    const vfx = createCardVfxEngine({
+      stageEl: draftStage,
+      arenaEl: cardArena,
+      fxCanvas: document.getElementById('fx-canvas'),
+      rayCanvas: document.getElementById('ray-canvas'),
+      themeConfig: themeCfg
+    });
+
+    const draftCtx = {
+      won: true,
+      rankBottomHalf: false,
+      loseStreak: 0,
+      winStreak: 0,
+      roundsSinceSsr: 0
+    };
+
+    let slots = {
+      passives: [{ id: 'zone_left', lv: 1 }, null, null, null],
+      active: { id: 'banana_peel', lv: 1 }
+    };
+    let dealtCards = [];
+    let dealGen = 0;
+    let canPick = false;
+    let pickedIdx = -1;
+    let awaitingReplace = null;
+    let timers = [];
+    let keyEls = {};
+
+    function clearDraftTimers() {
+      timers.forEach((id) => clearTimeout(id));
+      timers = [];
+    }
+    function setDraftTimer(fn, ms) {
+      const id = setTimeout(fn, ms);
+      timers.push(id);
+      return id;
+    }
+
+    function buildMiniKb() {
+      miniKbEl.innerHTML = '';
+      keyEls = {};
+      KB_ROWS.forEach((row) => {
+        const rDiv = document.createElement('div');
+        rDiv.className = 'mini-kb-row';
+        row.forEach((k) => {
+          const kd = document.createElement('div');
+          kd.className = 'mini-key';
+          kd.title = k;
+          keyEls[k] = kd;
+          rDiv.appendChild(kd);
+        });
+        miniKbEl.appendChild(rDiv);
+      });
+    }
+
+    function clearMiniKbFx() {
+      Object.values(keyEls).forEach((el) => {
+        el.className = 'mini-key';
+      });
+    }
+
+    function triggerMiniKbFx(card) {
+      clearMiniKbFx();
+      const targets = card.mini_kb_keys === 'ALL' ? Object.keys(keyEls) : card.mini_kb_keys;
+      const cls = 'fx-' + card.mini_kb_fx;
+      targets.forEach((k, idx) => {
+        if (keyEls[k]) setDraftTimer(() => keyEls[k].classList.add(cls), idx * 14);
+      });
+    }
+
+    function renderRateStrip() {
+      const info = computeEffectiveRates(dropRatesCfg, draftCtx);
+      const p = info.tierProbs;
+      rateStrip.innerHTML = `
+        <span>${info.poolLabel}</span>
+        <span class="rate-chip" style="background:#FFFFFF">A 白 ${p.A}%</span>
+        <span class="rate-chip" style="background:#BAE6FD">S 蓝 ${p.S}%</span>
+        <span class="rate-chip" style="background:#FEF08A">SS 黄 ${p.SS}%</span>
+        <span class="rate-chip" style="background:#F3E8FF">SSR 彩 ${p.SSR}%</span>
+        <span>整活权重: x${info.categoryMultipliers.chaos.toFixed(2)}</span>
+        ${info.guaranteeMinTier ? `<span class="rate-chip" style="background:#BBF7D0">保底 >= ${info.guaranteeMinTier}</span>` : ''}
+        ${info.pityTriggered ? '<span class="rate-chip" style="background:#FACC15">SSR 保底已触发</span>' : ''}
+      `;
+    }
+
+    function renderSlots(highlightReplace) {
+      slotDock.innerHTML = '';
+      slots.passives.forEach((s, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'slot-pill';
+        if (s) {
+          const c = cardById[s.id];
+          btn.style.background = s.lv > 1 ? '#BBF7D0' : '#FFFFFF';
+          btn.style.color = '#18181B';
+          btn.textContent = s.lv > 1 ? `${c.short_name}Lv${s.lv}` : c.short_name;
+        } else {
+          btn.textContent = `被${idx + 1}`;
+        }
+        if (highlightReplace) btn.classList.add('slot-replace-target');
+        btn.addEventListener('click', () => {
+          if (!awaitingReplace) return;
+          const { card, wrap } = awaitingReplace;
+          awaitingReplace = null;
+          equipCard(pickedIdx, wrap, card, idx);
+        });
+        slotDock.appendChild(btn);
+      });
+
+      const aEl = document.createElement('div');
+      aEl.className = 'slot-pill';
+      aEl.style.background = slots.active ? '#FACC15' : '#E7E0D0';
+      aEl.style.color = '#18181B';
+      aEl.textContent = slots.active ? cardById[slots.active.id].short_name : '主动';
+      slotDock.appendChild(aEl);
+    }
+
+    function getOwnedLevelsMap() {
+      const m = {};
+      slots.passives.forEach((s) => { if (s) m[s.id] = s.lv; });
+      return m;
+    }
+
+    let showcaseToggle = 0;
+
+    function rollAndDeal(forcedCards = null) {
+      clearDraftTimers();
+      vfx.resetEffects();
+      cardArena.classList.remove('has-picked');
+      pickBackdrop.style.removeProperty('--scrim-alpha');
+      dealGen += 1;
+      const myGen = dealGen;
+      canPick = false;
+      pickedIdx = -1;
+      awaitingReplace = null;
+      countdownFill.style.width = '100%';
+      clearMiniKbFx();
+      renderRateStrip();
+
+      const ownedLevels = getOwnedLevelsMap();
+      if (Array.isArray(forcedCards)) {
+        dealtCards = forcedCards;
+        bannerEl.textContent = '四档光效对比展示';
+        bannerEl.style.background = '#BAE6FD';
+      } else {
+        const result = rollDraft({
+          cardsConfig: cardsCfg,
+          dropRates: dropRatesCfg,
+          context: {
+            ...draftCtx,
+            ownedLevels,
+            maxCardLevel: rulesCfg.roguelike.max_card_level
+          }
+        });
+        dealtCards = result.cards;
+        bannerEl.textContent = draftCtx.won ? '赢家结算 11.4s' : '败者复仇 · 2选1';
+        bannerEl.style.background = draftCtx.won ? '#FACC15' : '#DDD6FE';
+      }
+      renderSlots(false);
+
+      cardGrid.className = dealtCards.length === 2 ? 'card-grid is-two' : 'card-grid';
+      cardGrid.innerHTML = '';
+
+      const entries = dealtCards.map((card, idx) => {
+        const style = themeCfg.card_tiers[card.tier];
+        const ownedLv = ownedLevels[card.id] || 0;
+        const slotTag = ownedLv > 0 ? `升Lv${ownedLv + 1}` : (card.slot_type === 'passive' ? '被动' : '主动');
+
+        const wrap = document.createElement('div');
+        wrap.className = `card-wrap rarity-${card.tier.toLowerCase()}`;
+        wrap.innerHTML = `
+          <div class="card-charge-box">
+            <div class="card-inner">
+              <div class="card-face card-back">
+                <div style="padding:2px 8px;border:1.5px solid #FACC15;border-radius:5px;font-size:12px;font-weight:900;">ZZU IME</div>
+                <div style="font-size:12px;color:#A1A1AA;font-weight:600;">肉鸽盲盒</div>
+              </div>
+              <div class="card-face card-front" style="background:${style.border};box-shadow:${style.glowShadow};">
+                ${card.tier === 'SSR' ? '<div class="card-front-holo"></div>' : ''}
+                <div class="card-front-body" style="background:${style.cardBg}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                    <span style="padding:2px 6px;border-radius:4px;font-size:12px;font-weight:900;background:${style.badgeBg};color:${style.badgeFg};">${style.tag}</span>
+                    <span style="padding:2px 6px;border-radius:4px;border:1.5px solid #18181B;font-size:12px;font-weight:800;background:${ownedLv > 0 ? '#86EFAC' : '#FFFFFF'};">${slotTag}</span>
+                  </div>
+                  <div style="display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;">
+                    ${cardSvgIcon(card.icon_id)}
+                    <div style="font-size:13px;font-weight:900;">${card.name}</div>
+                  </div>
+                  <div style="background:rgba(255,255,255,0.82);border:1px solid rgba(24,24,27,0.2);border-radius:5px;padding:4px;font-size:12px;font-weight:600;text-align:center;line-height:1.25;">${card.desc}</div>
+                </div>
+                <div class="card-shimmer"></div>
+              </div>
+            </div>
+          </div>
+        `;
+        wrap.addEventListener('click', () => onCardClick(idx, wrap));
+        cardGrid.appendChild(wrap);
+        return { wrap, card };
+      });
+
+      statusText.textContent = `防误触锁 ${rulesCfg.roguelike.draft_anti_misclick_ms}ms...`;
+      vfx.triggerSpinSlamEntry(entries, {
+        isCurrentGen: () => myGen === dealGen,
+        registerTimer: setDraftTimer
+      });
+
+      setDraftTimer(() => {
+        if (myGen !== dealGen) return;
+        canPick = true;
+        if (pickedIdx === -1) statusText.textContent = '可点击选择 1 张卡';
+      }, rulesCfg.roguelike.draft_anti_misclick_ms);
+    }
+
+    function applyPickSpotlight(idx, card, { persist = false } = {}) {
+      const children = Array.from(cardGrid.children);
+      children.forEach((el, i) => {
+        el.classList.remove('is-picked', 'is-dimmed');
+        el.classList.add(i === idx ? 'is-picked' : 'is-dimmed');
+      });
+      const wrap = children[idx];
+      const tierCfg = themeCfg.card_tiers[card.tier] || themeCfg.card_tiers.A;
+      const scrimAlpha = (tierCfg.pickRays && tierCfg.pickRays.scrimAlpha) || 0.45;
+      pickBackdrop.style.setProperty('--scrim-alpha', String(scrimAlpha));
+      cardArena.classList.add('has-picked');
+      if (wrap) {
+        vfx.triggerPickProjection(wrap, card.tier, { persist });
+      }
+    }
+
+    function onCardClick(idx, wrap) {
+      if (!canPick || pickedIdx !== -1) return;
+      const card = dealtCards[idx];
+      if (card.slot_type === 'passive') {
+        const ownedIdx = slots.passives.findIndex((s) => s && s.id === card.id);
+        const emptyIdx = slots.passives.findIndex((s) => s === null);
+        if (ownedIdx === -1 && emptyIdx === -1) {
+          pickedIdx = idx;
+          awaitingReplace = { card, wrap };
+          applyPickSpotlight(idx, card, { persist: true });
+          renderSlots(true);
+          statusText.textContent = '4被动槽已满：点击顶部闪烁槽替换';
+          return;
+        }
+      }
+      equipCard(idx, wrap, card, -1);
+    }
+
+    function equipCard(idx, wrap, card, forcedIdx) {
+      pickedIdx = idx;
+      applyPickSpotlight(idx, card, { persist: false });
+
+      let targetDomIdx = 4;
+      let label = '已装入';
+      if (card.slot_type === 'passive') {
+        const ownedIdx = slots.passives.findIndex((s) => s && s.id === card.id);
+        if (ownedIdx >= 0) {
+          targetDomIdx = ownedIdx;
+          slots.passives[ownedIdx].lv += 1;
+          label = `已升 Lv.${slots.passives[ownedIdx].lv}`;
+        } else {
+          const emptyIdx = forcedIdx >= 0 ? forcedIdx : slots.passives.findIndex((s) => s === null);
+          targetDomIdx = emptyIdx;
+          slots.passives[emptyIdx] = { id: card.id, lv: 1 };
+        }
+      } else {
+        slots.active = { id: card.id, lv: 1 };
+      }
+
+      const pills = slotDock.querySelectorAll('.slot-pill');
+      vfx.flyCardToSlot(wrap, pills[targetDomIdx], card, () => {
+        renderSlots(false);
+        triggerMiniKbFx(card);
+        statusText.textContent = `${label} [${card.name}]`;
+      });
+    }
+
+    document.querySelectorAll('#pool-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draftCtx.won = btn.dataset.won === 'true';
+        document.querySelectorAll('#pool-group .btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        rollAndDeal();
+      });
+    });
+
+    document.querySelectorAll('#mod-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.mod;
+        const on = !btn.classList.contains('is-active');
+        btn.classList.toggle('is-active', on);
+        if (key === 'rankBottomHalf') draftCtx.rankBottomHalf = on;
+        if (key === 'loseStreak2') draftCtx.loseStreak = on ? 2 : 0;
+        if (key === 'winStreak3') draftCtx.winStreak = on ? 3 : 0;
+        if (key === 'pity4') draftCtx.roundsSinceSsr = on ? dropRatesCfg.rules.ssr_pity_after_rounds : 0;
+        rollAndDeal();
+      });
+    });
+
+    document.getElementById('btn-roll').addEventListener('click', () => rollAndDeal());
+    document.getElementById('btn-showcase').addEventListener('click', () => {
+      showcaseToggle = (showcaseToggle + 1) % 2;
+      const trio = showcaseToggle === 1
+        ? [cardById.forgive_vowel, cardById.key_swap, cardById.shared_fever]
+        : [cardById.zone_left, cardById.auto_complete, cardById.ai_instant_word];
+      rollAndDeal(trio.filter(Boolean));
+    });
+
+    // --------------------------------------------------------------
+    // 3. 卡池总览初始化
+    // --------------------------------------------------------------
+    const rulesStrip = document.getElementById('rules-strip');
+    rulesStrip.innerHTML = `
+      <span>单局 ${rulesCfg.match.round_duration_sec}s</span>
+      <span>初始间距 ${rulesCfg.match.initial_gap_meters}m / 赛道 ${rulesCfg.match.track_length_meters}m</span>
+      <span>同步 ${rulesCfg.sync.transport.toUpperCase()} ${rulesCfg.sync.tick_interval_ms}ms</span>
+      <span>槽位 ${rulesCfg.roguelike.max_passive_slots}被动 + ${rulesCfg.roguelike.max_active_slots}主动</span>
+      <span>速度上限 ${rulesCfg.roguelike.speed_multiplier_cap}x</span>
+      <span>卡池总计 ${cardsCfg.cards.length} 张</span>
+    `;
+
+    const catalogGrid = document.getElementById('catalog-grid');
+    cardsCfg.cards.forEach((c) => {
+      const style = themeCfg.card_tiers[c.tier];
+      const div = document.createElement('div');
+      div.className = 'catalog-card';
+      div.style.background = style.cardBg;
+      div.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="padding:2px 6px;border-radius:4px;font-size:12px;font-weight:900;background:${style.badgeBg};color:${style.badgeFg};">${style.tag}</span>
+          <span style="font-size:12px;font-weight:800;">${c.slot_type === 'passive' ? '被动' : '主动'} · 权重 ${c.weight}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${cardSvgIcon(c.icon_id)}
+          <div>
+            <div style="font-size:13px;font-weight:900;">${c.name}</div>
+            <div style="font-size:12px;color:#52525B;">${c.category === 'chaos' ? '整活干扰' : '输入法加成'}</div>
+          </div>
+        </div>
+        <div style="font-size:12px;font-weight:600;background:rgba(255,255,255,0.75);padding:4px 6px;border-radius:5px;">${c.desc}</div>
+      `;
+      catalogGrid.appendChild(div);
+    });
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.tab;
+        tabButtons.forEach((b) => b.classList.toggle('is-active', b === btn));
+        Object.entries(panels).forEach(([k, p]) => p.classList.toggle('is-visible', k === t));
+        if (t === 'map') trackRenderer.resize(360);
+        if (t === 'draft') {
+          vfx.resize();
+          rollAndDeal();
+        }
+      });
+    });
+
+    buildMiniKb();
+    vfx.resize();
+    renderRateStrip();
+
+    window.addEventListener('resize', () => {
+      trackRenderer.resize(360);
+      vfx.resize();
+    });
+
+    let lastTs = performance.now();
+    const startTs = lastTs;
+    function tick(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      if (panels.map.classList.contains('is-visible')) {
+        trackRenderer.render(mapState, (now - startTs) / 1000, dt);
+      }
+      if (panels.draft.classList.contains('is-visible')) {
+        vfx.stepParticles(dt);
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

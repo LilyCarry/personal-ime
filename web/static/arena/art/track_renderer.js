@@ -1,0 +1,621 @@
+import { roundRectPath, drawTag, drawCircle } from './primitives.js';
+import { createMapAdapter } from './map_adapter.js';
+import {
+  drawClockTower,
+  drawRoadSign,
+  drawMeiLake,
+  drawLibrary
+} from './landmarks.js';
+import { drawRunner } from './characters.js';
+import { drawBananaPeel, drawPropBadgeIcon } from './props.js';
+
+const KEY_POOL = 'ASDFGHJKLQWERTYUIOPZXCVBNM'.split('');
+
+export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = null, themeConfig }) {
+  const ctx = canvas.getContext('2d');
+  const palette = themeConfig.map_palette;
+  let adapter = mapAdapter || createMapAdapter(mapConfig, themeConfig);
+
+  let viewW = 640;
+  let viewH = 320;
+  let dpr = 1;
+  const cam = { x: 400, y: 580, initialized: false };
+  let curZoom = 0.92;
+
+  function setMapAdapter(nextAdapter) {
+    if (nextAdapter) {
+      adapter = nextAdapter;
+      cam.initialized = false;
+    }
+  }
+
+  function resize(fixedHeight) {
+    const rect = canvas.getBoundingClientRect();
+    viewW = Math.max(260, Math.round(rect.width || 360));
+    viewH = fixedHeight || Math.max(150, Math.round(rect.height || 320));
+    dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    canvas.width = Math.round(viewW * dpr);
+    canvas.height = Math.round(viewH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function updateCamera(targetX, targetY, targetZoom, dt) {
+    if (!cam.initialized) {
+      cam.x = targetX;
+      cam.y = targetY;
+      curZoom = targetZoom;
+      cam.initialized = true;
+      return;
+    }
+    const alpha = 1 - Math.exp(-Math.max(0.001, dt) * 8);
+    cam.x += (targetX - cam.x) * alpha;
+    cam.y += (targetY - cam.y) * alpha;
+    curZoom += (targetZoom - curZoom) * alpha;
+  }
+
+  function drawHudOverlay(policeS, thiefS, metersApart, remainSec, leftTag = null, rightTag = null) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(246, 241, 231, 0.92)';
+    ctx.fillRect(0, 0, viewW, 38);
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 38);
+    ctx.lineTo(viewW, 38);
+    ctx.stroke();
+
+    drawTag(ctx, leftTag || ('剩 ' + Math.max(0, remainSec).toFixed(1) + 's'), 46, 19, '#FFFFFF', palette.ink, palette.ink);
+
+    const barX = 98;
+    const barW = Math.max(76, viewW - 208);
+    const barY = 19;
+    ctx.fillStyle = '#E7E5E4';
+    roundRectPath(ctx, barX, barY - 4, barW, 8, 4);
+    ctx.fill();
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    const px = barX + Math.max(0, Math.min(1, policeS)) * barW;
+    const tx = barX + Math.max(0, Math.min(1, thiefS)) * barW;
+    ctx.fillStyle = '#3B82F6';
+    roundRectPath(ctx, barX, barY - 3, Math.max(4, px - barX), 6, 3);
+    ctx.fill();
+
+    ctx.fillStyle = palette.policeBlue;
+    drawCircle(ctx, px, barY, 6, palette.ink);
+    ctx.fillStyle = palette.thiefOrange;
+    drawCircle(ctx, tx, barY, 6, palette.ink);
+
+    const distBg = metersApart <= 6 ? '#FEF08A' : '#FFFFFF';
+    drawTag(ctx, rightTag || ('距 ' + metersApart.toFixed(1) + 'm'), viewW - 50, 19, distBg, '#C2410C', palette.ink);
+    ctx.restore();
+  }
+
+  function renderLobbyView(timeSec, dt) {
+    const cycle = (timeSec * 0.032) % 0.82;
+    const policeS = 0.08 + cycle;
+    const thiefS = Math.min(0.95, policeS + 0.085 + Math.sin(timeSec * 0.7) * 0.025);
+    const pPt = adapter.sampleAt(policeS);
+    const tPt = adapter.sampleAt(thiefS);
+
+    const midX = (pPt.x + tPt.x) * 0.5;
+    const midY = (pPt.y + tPt.y) * 0.5;
+    const baseZoom = viewW < 420 ? 0.62 : 0.78;
+    updateCamera(midX, midY - 14, baseZoom, dt);
+
+    ctx.save();
+    ctx.translate(viewW / 2, viewH / 2 + 12);
+    ctx.scale(curZoom, curZoom);
+    ctx.translate(-cam.x, -cam.y);
+
+    adapter.drawTerrain(ctx, timeSec);
+
+    const runners = [
+      { role: 'police', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: false, slipping: false, bubbleText: 'Z' },
+      { role: 'thief', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: false, slipping: false, bubbleText: 'U' }
+    ].sort((a, b) => a.y - b.y);
+    runners.forEach((r) => drawRunner(ctx, { ...r, timeSec, scale: 1.02 }, palette));
+    ctx.restore();
+
+    // Soft top vignette so lobby cards remain crisp over scenic background
+    const vig = ctx.createLinearGradient(0, 0, 0, viewH);
+    vig.addColorStop(0, 'rgba(246, 241, 231, 0.25)');
+    vig.addColorStop(1, 'rgba(246, 241, 231, 0.08)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, viewW, viewH);
+  }
+
+  function buildPlaySample(state, timeSec) {
+    if (state.match) {
+      return {
+        policeS: state.match.policeS,
+        thiefS: state.match.thiefS,
+        focusRole: state.match.focusRole || 'police',
+        remainSec: typeof state.match.remainSec === 'number' ? state.match.remainSec : 20,
+        policeKey: state.match.policeKey || '',
+        thiefKey: state.match.thiefKey || '',
+        thiefSlipping: !!state.match.thiefSlipping,
+        bananaS: typeof state.match.bananaS === 'number' ? state.match.bananaS : null,
+        fxMode: state.match.fxMode || state.fxMode || 'normal',
+        showHud: state.match.showHud !== false
+      };
+    }
+
+    const cycle = (timeSec % 20) / 20;
+    const policeS = 0.06 + cycle * 0.84;
+    let gapS = 0.145 + Math.sin(timeSec * 0.72) * 0.068;
+    if (state.fxMode === 'fever') {
+      gapS = Math.max(0.055, gapS - 0.04);
+    }
+    const thiefSlipping = state.fxMode === 'banana' && ((timeSec % 3.2) > 0.7 && (timeSec % 3.2) < 2.2);
+    if (thiefSlipping) {
+      gapS = Math.max(0.048, gapS - 0.045);
+    }
+    const thiefS = Math.min(0.95, policeS + gapS);
+    const pTick = Math.floor(timeSec * (state.fxMode === 'fever' ? 7 : 3.2));
+    const tTick = Math.floor(timeSec * (state.fxMode === 'fever' ? 5.5 : 2.8) + 2);
+    return {
+      policeS,
+      thiefS,
+      focusRole: 'police',
+      remainSec: 20 - (timeSec % 20),
+      policeKey: KEY_POOL[pTick % KEY_POOL.length],
+      thiefKey: KEY_POOL[(tTick * 5) % KEY_POOL.length],
+      thiefSlipping,
+      bananaS: state.fxMode === 'banana' ? Math.min(0.94, thiefS + 0.012) : null,
+      fxMode: state.fxMode || 'normal',
+      showHud: true
+    };
+  }
+
+  function renderPlayView(state, timeSec, dt) {
+    const world = adapter.world;
+    const m = buildPlaySample(state, timeSec);
+    const pPt = adapter.sampleAt(m.policeS);
+    const tPt = adapter.sampleAt(m.thiefS);
+
+    const isThiefCam = m.focusRole === 'thief';
+    const focusPt = isThiefCam ? tPt : pPt;
+    const oppPt = isThiefCam ? pPt : tPt;
+
+    const lookAhead = isThiefCam ? -25 : 55;
+    const targetCamX = focusPt.x + focusPt.tx * lookAhead;
+    const targetCamY = focusPt.y + focusPt.ty * 35 - 10;
+    const targetZoom = viewW < 420 ? 0.88 : 1.02;
+    updateCamera(targetCamX, targetCamY, targetZoom, dt);
+
+    ctx.save();
+    ctx.translate(viewW / 2, viewH / 2 + 12);
+    ctx.scale(curZoom, curZoom);
+    ctx.translate(-cam.x, -cam.y);
+
+    adapter.drawTerrain(ctx, timeSec);
+
+    if (typeof m.bananaS === 'number') {
+      const bPt = adapter.sampleAt(m.bananaS);
+      drawBananaPeel(ctx, bPt.x, bPt.y, 1.15, bPt.angle, palette);
+    }
+
+    const runners = [
+      { role: 'police', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, bubbleText: m.policeKey || '' },
+      { role: 'thief', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: m.thiefSlipping, bubbleText: m.thiefKey || '' }
+    ].sort((a, b) => a.y - b.y);
+
+    runners.forEach((r) => {
+      drawRunner(ctx, { ...r, timeSec, scale: 1.08 }, palette);
+    });
+    ctx.restore();
+
+    const focusScreenX = (focusPt.x - cam.x) * curZoom + viewW / 2;
+    const focusScreenY = (focusPt.y - cam.y) * curZoom + viewH / 2 + 12;
+    const oppScreenX = (oppPt.x - cam.x) * curZoom + viewW / 2;
+    const oppScreenY = (oppPt.y - cam.y) * curZoom + viewH / 2 + 12;
+
+    if (m.fxMode === 'blackout') {
+      const spotR = viewW < 420 ? 96 : 122;
+      const grad = ctx.createRadialGradient(
+        focusScreenX, focusScreenY - 12, spotR * 0.35,
+        focusScreenX, focusScreenY - 12, spotR * 1.45
+      );
+      grad.addColorStop(0, 'rgba(9, 9, 11, 0)');
+      grad.addColorStop(0.6, 'rgba(9, 9, 11, 0.72)');
+      grad.addColorStop(1, 'rgba(9, 9, 11, 0.94)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
+
+    if (m.fxMode === 'fever') {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, viewW - 6, viewH - 6);
+    }
+
+    const metersApart = Math.max(0.0, (m.thiefS - m.policeS) * (world.track_meters || 80));
+    const oppOffscreen =
+      oppScreenX < 24 || oppScreenX > viewW - 24 ||
+      oppScreenY < 46 || oppScreenY > viewH - 20;
+
+    if (oppOffscreen) {
+      const dx = oppScreenX - viewW / 2;
+      const dy = oppScreenY - viewH / 2;
+      const ang = Math.atan2(dy, dx);
+      const marginX = 56;
+      const marginTop = 58;
+      const marginBot = 28;
+      const cx = viewW / 2;
+      const cy = viewH / 2;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const tX = cos !== 0 ? ((cos > 0 ? viewW - marginX : marginX) - cx) / cos : 1e6;
+      const tY = sin !== 0 ? ((sin > 0 ? viewH - marginBot : marginTop) - cy) / sin : 1e6;
+      const k = Math.min(Math.abs(tX), Math.abs(tY));
+      const ix = cx + cos * k;
+      const iy = cy + sin * k;
+
+      const oppLabel = (isThiefCam ? '追兵 ' : '目标 ') + metersApart.toFixed(1) + 'm';
+      const oppBg = isThiefCam ? palette.policeBlue : palette.thiefOrange;
+      drawTag(ctx, oppLabel, ix, iy, oppBg, '#FFFFFF', palette.ink);
+      ctx.save();
+      ctx.translate(ix + cos * 44, iy + sin * 18);
+      ctx.rotate(ang);
+      ctx.fillStyle = palette.gold;
+      ctx.strokeStyle = palette.ink;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-4, -6);
+      ctx.lineTo(-4, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (m.showHud) {
+      drawHudOverlay(m.policeS, m.thiefS, metersApart, m.remainSec);
+    }
+  }
+
+  function renderSpectateView(state, timeSec, dt) {
+    const world = adapter.world;
+    const m = state.match || {
+      policeS: 0.25 + ((timeSec * 0.04) % 0.55),
+      thiefS: Math.min(0.95, 0.37 + ((timeSec * 0.04) % 0.55)),
+      remainSec: 12.0,
+      policeName: '警察',
+      thiefName: '小偷',
+      policeKey: 'F',
+      thiefKey: 'J',
+      fxMode: 'normal',
+      thiefSlipping: false
+    };
+    const pPt = adapter.sampleAt(m.policeS);
+    const tPt = adapter.sampleAt(m.thiefS);
+
+    const midX = (pPt.x + tPt.x) * 0.5;
+    const midY = (pPt.y + tPt.y) * 0.5;
+    const spanX = Math.abs(pPt.x - tPt.x) + 220;
+    const spanY = Math.abs(pPt.y - tPt.y) + 170;
+    const fitZoom = Math.min((viewW - 24) / spanX, (viewH - 56) / spanY);
+    const targetZoom = Math.max(0.42, Math.min(0.96, fitZoom));
+    updateCamera(midX, midY - 8, targetZoom, dt);
+
+    ctx.save();
+    ctx.translate(viewW / 2, viewH / 2 + 16);
+    ctx.scale(curZoom, curZoom);
+    ctx.translate(-cam.x, -cam.y);
+
+    adapter.drawTerrain(ctx, timeSec);
+
+    if (typeof m.bananaS === 'number') {
+      const bPt = adapter.sampleAt(m.bananaS);
+      drawBananaPeel(ctx, bPt.x, bPt.y, 1.25, bPt.angle, palette);
+    }
+
+    const runners = [
+      { role: 'police', name: m.policeName || '警察', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, bubbleText: m.policeKey || 'F' },
+      { role: 'thief', name: m.thiefName || '小偷', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: !!m.thiefSlipping, bubbleText: m.thiefKey || 'J' }
+    ].sort((a, b) => a.y - b.y);
+
+    runners.forEach((r) => {
+      drawRunner(ctx, { ...r, timeSec, scale: 1.12 }, palette);
+      drawTag(
+        ctx,
+        r.name,
+        r.x,
+        r.y + 28,
+        r.role === 'police' ? palette.policeBlue : palette.thiefOrange,
+        '#FFFFFF',
+        palette.ink
+      );
+    });
+    ctx.restore();
+
+    const metersApart = Math.max(0, (m.thiefS - m.policeS) * (world.track_meters || 80));
+    drawHudOverlay(m.policeS, m.thiefS, metersApart, m.remainSec, '观战 ' + Math.max(0, m.remainSec).toFixed(1) + 's');
+  }
+
+  function renderBigScreenView(state, timeSec) {
+    const world = adapter.world;
+    const tickerH = 34;
+    const availW = viewW - 16;
+    const availH = viewH - tickerH - 12;
+    const scale = Math.min(availW / world.width, availH / world.height);
+    const offsetX = (viewW - world.width * scale) / 2;
+    const offsetY = (availH - world.height * scale) / 2 + 4;
+
+    ctx.fillStyle = palette.ground;
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    adapter.drawTerrain(ctx, timeSec);
+
+    const rooms = state.rooms || [
+      { label: '2房', ps: ((0.14 + timeSec * 0.022) % 0.85) + 0.05, ts: Math.min(0.95, ((0.14 + timeSec * 0.022) % 0.85) + 0.12) },
+      { label: '4房', ps: ((0.28 + timeSec * 0.026) % 0.85) + 0.05, ts: Math.min(0.95, ((0.28 + timeSec * 0.026) % 0.85) + 0.10) },
+      { label: '6房', ps: ((0.42 + timeSec * 0.019) % 0.85) + 0.05, ts: Math.min(0.95, ((0.42 + timeSec * 0.019) % 0.85) + 0.14) },
+      { label: '8房', ps: ((0.56 + timeSec * 0.024) % 0.85) + 0.05, ts: Math.min(0.95, ((0.56 + timeSec * 0.024) % 0.85) + 0.09) },
+      { label: '9房', ps: ((0.69 + timeSec * 0.021) % 0.85) + 0.05, ts: Math.min(0.95, ((0.69 + timeSec * 0.021) % 0.85) + 0.11) },
+      { label: '11房', ps: ((0.78 + timeSec * 0.027) % 0.85) + 0.05, ts: Math.min(0.95, ((0.78 + timeSec * 0.027) % 0.85) + 0.13) }
+    ];
+
+    rooms.forEach((rm, idx) => {
+      const p = adapter.sampleAt(rm.ps);
+      const t = adapter.sampleAt(rm.ts);
+      const lane = (idx % 2 === 0 ? 1 : -1) * 14;
+      ctx.strokeStyle = 'rgba(24,24,27,0.35)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.nx * lane, p.y + p.ny * lane);
+      ctx.lineTo(t.x + t.nx * lane, t.y + t.ny * lane);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#3B82F6';
+      drawCircle(ctx, p.x + p.nx * lane, p.y + p.ny * lane, 9, palette.ink);
+      ctx.fillStyle = '#FB923C';
+      drawCircle(ctx, t.x + t.nx * lane, t.y + t.ny * lane, 9, palette.ink);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = palette.ink;
+      ctx.lineWidth = 2;
+      ctx.font = '700 18px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeText(rm.label, p.x + p.nx * lane, p.y + p.ny * lane - 15);
+      ctx.fillText(rm.label, p.x + p.nx * lane, p.y + p.ny * lane - 15);
+    });
+
+    const featured = state.featured || {
+      policeS: 0.08 + ((timeSec * 0.045) % 0.74),
+      thiefS: Math.min(0.93, 0.19 + ((timeSec * 0.045) % 0.74)),
+      policeKey: KEY_POOL[Math.floor(timeSec * 4) % KEY_POOL.length],
+      thiefKey: KEY_POOL[(Math.floor(timeSec * 3.5) + 7) % KEY_POOL.length],
+      slipping: state.fxMode === 'banana' && Math.floor(timeSec * 2) % 3 === 1
+    };
+    const fp = adapter.sampleAt(featured.policeS);
+    const ft = adapter.sampleAt(featured.thiefS);
+
+    if (state.fxMode === 'banana') {
+      const bPt = adapter.sampleAt(Math.min(0.94, featured.thiefS + 0.015));
+      drawBananaPeel(ctx, bPt.x, bPt.y, 1.9, bPt.angle, palette);
+    }
+
+    drawRunner(ctx, {
+      role: 'police',
+      x: fp.x,
+      y: fp.y,
+      tx: fp.tx,
+      ty: fp.ty,
+      timeSec,
+      scale: 1.85,
+      fever: state.fxMode === 'fever',
+      bubbleText: featured.policeKey || 'F'
+    }, palette);
+
+    drawRunner(ctx, {
+      role: 'thief',
+      x: ft.x,
+      y: ft.y,
+      tx: ft.tx,
+      ty: ft.ty,
+      timeSec,
+      scale: 1.85,
+      fever: state.fxMode === 'fever',
+      slipping: !!featured.slipping,
+      bubbleText: featured.thiefKey || 'J'
+    }, palette);
+
+    ctx.restore();
+
+    if (state.fxMode === 'blackout') {
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.65)';
+      ctx.fillRect(0, 0, viewW, viewH - tickerH);
+      drawTag(ctx, '焦点局正在触发：关灯无刻', viewW / 2, 26, palette.ink, palette.gold, palette.gold);
+    } else {
+      drawTag(ctx, '焦点对局特写 · 全班多组并发追逐中', Math.min(viewW / 2, 138), 20, '#FFFFFF', palette.ink, palette.ink);
+    }
+
+    ctx.fillStyle = palette.ink;
+    ctx.fillRect(0, viewH - tickerH, viewW, tickerH);
+    const tickerText = state.tickerText ||
+      '拉锯最久 CP: 林同学 vs 陈同学 18.6s (最近 0.4m)   |   极速抓捕王: 王同学 6.8s   |   厚德大道头号老六: 赵同学 (香蕉皮 x5)';
+    ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+    const tw = ctx.measureText(tickerText).width;
+    const scrollX = viewW - ((timeSec * 48) % (tw + viewW + 40));
+    ctx.fillStyle = palette.centerLine;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tickerText, viewW > tw + 24 ? 14 : scrollX, viewH - tickerH / 2 + 1);
+  }
+
+  function renderAtlasView(timeSec) {
+    ctx.fillStyle = '#F8F4EC';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    const cols = viewW >= 500 ? 3 : 2;
+    const rows = viewW >= 500 ? 2 : 3;
+    const pad = 8;
+    const cellW = (viewW - pad * (cols + 1)) / cols;
+    const cellH = (viewH - pad * (rows + 1)) / rows;
+    const lm = (adapter.config && adapter.config.landmarks) || {};
+
+    const cards = [
+      {
+        title: '1. 警察（朝向/气泡/无双）',
+        draw: (cx, cy) => {
+          const flip = Math.sin(timeSec * 1.4) >= 0 ? 1 : -1;
+          drawRunner(ctx, {
+            role: 'police',
+            x: cx,
+            y: cy + (cols === 3 ? 28 : 20),
+            tx: flip,
+            ty: 0,
+            timeSec,
+            scale: cols === 3 ? 1.15 : 0.82,
+            fever: true,
+            bubbleText: KEY_POOL[Math.floor(timeSec * 3) % KEY_POOL.length]
+          }, palette);
+        }
+      },
+      {
+        title: '2. 键盘侠小偷（抱键/滑倒）',
+        draw: (cx, cy) => {
+          const slip = Math.floor(timeSec / 2.2) % 2 === 1;
+          drawRunner(ctx, {
+            role: 'thief',
+            x: cx,
+            y: cy + (cols === 3 ? 28 : 20),
+            tx: 1,
+            ty: 0,
+            timeSec,
+            scale: cols === 3 ? 1.15 : 0.82,
+            slipping: slip,
+            bubbleText: 'Z'
+          }, palette);
+        }
+      },
+      {
+        title: '3. 地标：南门钟楼 & 路牌',
+        draw: (cx, cy) => {
+          const sc = cols === 3 ? 0.78 : 0.52;
+          drawClockTower(ctx, cx - (cols === 3 ? 22 : 16), cy + (cols === 3 ? 30 : 20), timeSec, sc, palette, (lm.clock_tower && lm.clock_tower.label) || '南门钟楼');
+          drawRoadSign(ctx, cx + (cols === 3 ? 44 : 32), cy + (cols === 3 ? 26 : 18), sc, palette, (lm.road_sign && lm.road_sign.label) || '厚德大道');
+        }
+      },
+      {
+        title: '4. 地标：眉湖 & 图书馆',
+        draw: (cx, cy) => {
+          const sc = cols === 3 ? 0.52 : 0.36;
+          drawMeiLake(ctx, cx - (cols === 3 ? 26 : 20), cy + (cols === 3 ? 20 : 12), timeSec, sc * 0.82, palette, (lm.mei_lake && lm.mei_lake.label) || '眉湖');
+          drawLibrary(ctx, cx + (cols === 3 ? 38 : 28), cy + (cols === 3 ? 14 : 10), sc * 1.1, palette, (lm.library && lm.library.label) || '图书馆');
+        }
+      },
+      {
+        title: '5. 整活道具图标族',
+        draw: (cx, cy) => {
+          const step = cols === 3 ? 42 : 30;
+          const iconScale = cols === 3 ? 0.95 : 0.72;
+          ['banana', 'fault', 'swap', 'blackout'].forEach((ic, i) => {
+            ctx.save();
+            ctx.translate(cx + (i - 1.5) * step, cy + 4);
+            ctx.scale(iconScale, iconScale);
+            drawPropBadgeIcon(ctx, ic, 0, 0, timeSec, palette);
+            ctx.restore();
+          });
+        }
+      },
+      {
+        title: '6. 配色规范 & 资源配置化',
+        draw: (cx, cy) => {
+          const swatches = [
+            [palette.policeBlue, '警'],
+            [palette.thiefOrange, '匪'],
+            [palette.treeLight, '绿'],
+            [palette.lakeTop, '湖'],
+            [palette.gold, '金'],
+            [palette.ink, '描']
+          ];
+          const gap = cols === 3 ? 28 : 22;
+          const startX = cx - ((swatches.length - 1) * gap) / 2;
+          swatches.forEach((sw, i) => {
+            const sx = startX + i * gap;
+            ctx.fillStyle = sw[0];
+            ctx.strokeStyle = palette.ink;
+            ctx.lineWidth = 2;
+            roundRectPath(ctx, sx - 9, cy - 14, 18, 18, 4);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = palette.ink;
+            ctx.font = '600 10px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(sw[1], sx, cy + 13);
+          });
+          drawTag(ctx, '配置驱动 · 0 外部图', cx, cy + (cols === 3 ? 34 : 26), palette.centerLine, palette.ink, palette.ink);
+        }
+      }
+    ];
+
+    cards.forEach((card, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = pad + col * (cellW + pad);
+      const y = pad + row * (cellH + pad);
+
+      ctx.save();
+      roundRectPath(ctx, x, y, cellW, cellH, 10);
+      ctx.fillStyle = '#F6F1E7';
+      ctx.fill();
+      ctx.strokeStyle = palette.ink;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.clip();
+
+      ctx.fillStyle = '#E7E0D0';
+      ctx.fillRect(x, y, cellW, 24);
+      ctx.beginPath();
+      ctx.moveTo(x, y + 24);
+      ctx.lineTo(x + cellW, y + 24);
+      ctx.stroke();
+
+      ctx.fillStyle = palette.ink;
+      ctx.font = '700 12px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(card.title, x + 8, y + 12.5);
+
+      card.draw(x + cellW / 2, y + 24 + (cellH - 24) / 2);
+      ctx.restore();
+    });
+  }
+
+  function render(state, timeSec, dt) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewW, viewH);
+
+    const mode = state.viewMode || 'play';
+    if (mode === 'lobby') {
+      renderLobbyView(timeSec, dt);
+    } else if (mode === 'play' || mode === 'mobile') {
+      renderPlayView(state, timeSec, dt);
+    } else if (mode === 'spectate') {
+      renderSpectateView(state, timeSec, dt);
+    } else if (mode === 'screen') {
+      renderBigScreenView(state, timeSec);
+    } else {
+      renderAtlasView(timeSec);
+    }
+  }
+
+  return {
+    resize,
+    render,
+    setMapAdapter,
+    getMapAdapter: () => adapter,
+    getSpline: () => adapter.spline
+  };
+}

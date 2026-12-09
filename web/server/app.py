@@ -9,13 +9,15 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from profiler.rules_schema import export_catalog
+from web.server.arena_hub import ArenaHub
 from web.server.deepseek_client import analyze_typing_style_async, close_async_client
 from web.server.storage import LeaderboardStorage
 
@@ -66,6 +68,46 @@ def _parse_cors_origins() -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _verify_admin_token(
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+) -> None:
+    expected_token = os.getenv("ADMIN_TOKEN", "").strip()
+    if not expected_token:
+        raise HTTPException(
+            status_code=503,
+            detail="ADMIN_TOKEN is not configured on the server.",
+        )
+    if not x_admin_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing X-Admin-Token header.",
+        )
+    if not secrets.compare_digest(x_admin_token, expected_token):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid admin token.",
+        )
+
+
+class CreateBotRequest(BaseModel):
+    nickname: str = Field(default="", max_length=16)
+    role_pref: str = "auto"
+    skill_cps: float = Field(default=5.5, ge=2.0, le=10.0)
+    typo_rate: float = Field(default=0.06, ge=0.0, le=0.25)
+    persona: str = "balanced"
+    auto_queue: bool = True
+    count: int = Field(default=1, ge=1, le=20)
+
+
+class SimulateDraftRequest(BaseModel):
+    pool_name: str = "winner"
+    iterations: int = Field(default=1000, ge=100, le=5000)
+    in_bottom_half: bool = False
+    lose_streak: int = Field(default=0, ge=0)
+    win_streak: int = Field(default=0, ge=0)
+    rounds_since_ssr: int = Field(default=0, ge=0)
+
+
 def create_app(
     *,
     db_path: str | Path | None = None,
@@ -73,11 +115,16 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI leaderboard application."""
 
+    resolved_static = Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
+    arena_hub = ArenaHub(config_dir=resolved_static / "arena" / "config")
+
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):  # noqa: ANN202
+        await arena_hub.start()
         try:
             yield
         finally:
+            await arena_hub.stop()
             await close_async_client()
 
     app = FastAPI(
@@ -87,6 +134,7 @@ def create_app(
         lifespan=_lifespan,
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_parse_cors_origins(),
@@ -96,13 +144,25 @@ def create_app(
     )
 
     storage = LeaderboardStorage(db_path=db_path)
-    resolved_static = Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
     app.state.storage = storage
     app.state.static_dir = resolved_static
+    app.state.arena_hub = arena_hub
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/arena/stats")
+    async def get_arena_stats() -> dict[str, Any]:
+        return arena_hub.get_stats()
+
+    @app.websocket("/ws/arena")
+    async def ws_arena_player(websocket: WebSocket) -> None:
+        await arena_hub.handle_player_ws(websocket)
+
+    @app.websocket("/ws/arena/screen")
+    async def ws_arena_screen(websocket: WebSocket) -> None:
+        await arena_hub.handle_screen_ws(websocket)
 
     @app.get("/api/leaderboard")
     async def get_leaderboard(
@@ -143,28 +203,132 @@ def create_app(
             "fallback": analysis.fallback,
         }
 
-    @app.post("/api/reset")
-    async def reset_leaderboard(
-        x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
-    ) -> dict[str, Any]:
-        expected_token = os.getenv("ADMIN_TOKEN", "").strip()
-        if not expected_token:
-            raise HTTPException(
-                status_code=503,
-                detail="ADMIN_TOKEN is not configured on the server.",
-            )
-        if not x_admin_token:
-            raise HTTPException(
-                status_code=401,
-                detail="Missing X-Admin-Token header.",
-            )
-        if not secrets.compare_digest(x_admin_token, expected_token):
-            raise HTTPException(
-                status_code=403,
-                detail="Invalid admin token.",
-            )
+    @app.post("/api/reset", dependencies=[Depends(_verify_admin_token)])
+    async def reset_leaderboard() -> dict[str, Any]:
         deleted = storage.reset()
         return {"ok": True, "deleted": deleted}
+
+    @app.get("/api/arena/admin/auth", dependencies=[Depends(_verify_admin_token)])
+    async def admin_auth_check() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/api/arena/admin/overview", dependencies=[Depends(_verify_admin_token)])
+    async def admin_overview() -> dict[str, Any]:
+        overview = arena_hub.get_admin_overview()
+        overview["legacy_leaderboard"] = storage.get_leaderboard(limit=50, recent_limit=15)
+        return overview
+
+    @app.get("/api/arena/admin/bots", dependencies=[Depends(_verify_admin_token)])
+    async def admin_list_bots() -> dict[str, Any]:
+        return {"bots": arena_hub.list_bots()}
+
+    @app.post("/api/arena/admin/bots", dependencies=[Depends(_verify_admin_token)])
+    async def admin_create_bots(payload: CreateBotRequest) -> dict[str, Any]:
+        created = arena_hub.create_bots(
+            nickname=payload.nickname,
+            role_pref=payload.role_pref,
+            skill_cps=payload.skill_cps,
+            typo_rate=payload.typo_rate,
+            persona=payload.persona,
+            auto_queue=payload.auto_queue,
+            count=payload.count,
+        )
+        return {"ok": True, "created": created, "bots": arena_hub.list_bots()}
+
+    @app.patch("/api/arena/admin/bots/{bot_id}", dependencies=[Depends(_verify_admin_token)])
+    async def admin_update_bot(bot_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        updated = arena_hub.update_bot(bot_id, payload)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Bot {bot_id} not found.")
+        return {"ok": True, "bot": updated}
+
+    @app.delete("/api/arena/admin/bots/{bot_id}", dependencies=[Depends(_verify_admin_token)])
+    async def admin_delete_bot(bot_id: str) -> dict[str, Any]:
+        if not arena_hub.delete_bot(bot_id):
+            raise HTTPException(status_code=404, detail=f"Bot {bot_id} not found.")
+        return {"ok": True}
+
+    @app.post("/api/arena/admin/bots/clear", dependencies=[Depends(_verify_admin_token)])
+    async def admin_clear_bots() -> dict[str, Any]:
+        removed = arena_hub.clear_bots()
+        return {"ok": True, "removed": removed}
+
+    @app.patch("/api/arena/admin/players/{player_id}", dependencies=[Depends(_verify_admin_token)])
+    async def admin_update_player(player_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        updated = arena_hub.update_player(player_id, payload)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Player {player_id} not found.")
+        return {"ok": True, "player": updated}
+
+    @app.delete("/api/arena/admin/players/{player_id}", dependencies=[Depends(_verify_admin_token)])
+    async def admin_delete_player(player_id: str) -> dict[str, Any]:
+        if not arena_hub.delete_player(player_id):
+            raise HTTPException(status_code=404, detail=f"Player {player_id} not found.")
+        return {"ok": True}
+
+    @app.post("/api/arena/admin/leaderboard/reset", dependencies=[Depends(_verify_admin_token)])
+    async def admin_reset_leaderboard(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        target = str(payload.get("target", "arena"))
+        if target not in ("arena", "legacy", "all"):
+            raise HTTPException(status_code=422, detail="target must be 'arena', 'legacy', or 'all'.")
+        keep_bots = bool(payload.get("keep_bots", True))
+        res: dict[str, Any] = {"ok": True, "target": target}
+        if target in ("arena", "all"):
+            res["arena"] = arena_hub.reset_arena_leaderboard(keep_bots=keep_bots)
+        if target in ("legacy", "all"):
+            res["legacy_deleted"] = storage.reset()
+        return res
+
+    @app.get("/api/arena/admin/config", dependencies=[Depends(_verify_admin_token)])
+    async def admin_get_config() -> dict[str, Any]:
+        return arena_hub.get_config()
+
+    @app.put("/api/arena/admin/config/drop-rates", dependencies=[Depends(_verify_admin_token)])
+    async def admin_put_drop_rates(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        data = payload.get("drop_rates", payload)
+        persist = bool(payload.get("persist", True))
+        try:
+            res = arena_hub.update_drop_rates(data, persist=persist)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.put("/api/arena/admin/config/cards", dependencies=[Depends(_verify_admin_token)])
+    async def admin_put_cards(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        data = payload.get("cards", [])
+        persist = bool(payload.get("persist", True))
+        try:
+            res = arena_hub.update_cards(data, persist=persist)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.put("/api/arena/admin/config/rules", dependencies=[Depends(_verify_admin_token)])
+    async def admin_put_rules(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        data = payload.get("rules", payload)
+        persist = bool(payload.get("persist", True))
+        try:
+            res = arena_hub.update_rules(data, persist=persist)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.post("/api/arena/admin/config/simulate-draft", dependencies=[Depends(_verify_admin_token)])
+    async def admin_simulate_draft(payload: SimulateDraftRequest) -> dict[str, Any]:
+        return arena_hub.simulate_draft(
+            pool_name=payload.pool_name,
+            iterations=payload.iterations,
+            in_bottom_half=payload.in_bottom_half,
+            lose_streak=payload.lose_streak,
+            win_streak=payload.win_streak,
+            rounds_since_ssr=payload.rounds_since_ssr,
+        )
+
+    @app.post("/api/arena/admin/config/reset-defaults", dependencies=[Depends(_verify_admin_token)])
+    async def admin_reset_defaults(payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        persist = bool((payload or {}).get("persist", True))
+        res = arena_hub.reset_config_defaults(persist=persist)
+        return {"ok": True, **res}
 
     def _serve_static_page(filename: str, route: str) -> Any:
         if not resolved_static.is_dir():
@@ -206,6 +370,22 @@ def create_app(
     @app.get("/stage")
     async def serve_stage_alias() -> Any:
         return _serve_static_page("index.html", "/stage")
+
+    @app.get("/arena-kb")
+    async def serve_arena_kb() -> Any:
+        return _serve_static_page("arena_kb.html", "/arena-kb")
+
+    @app.get("/arena")
+    async def serve_arena_alias() -> Any:
+        return _serve_static_page("arena.html", "/arena")
+
+    @app.get("/arena-admin")
+    async def serve_arena_admin() -> Any:
+        return _serve_static_page("arena_admin.html", "/arena-admin")
+
+    @app.get("/admin")
+    async def serve_admin_alias() -> Any:
+        return _serve_static_page("arena_admin.html", "/admin")
 
     if resolved_static.is_dir():
         app.mount(

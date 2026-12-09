@@ -1,0 +1,59 @@
+{
+  "version": "1.0.0",
+  "tiers": ["A", "S", "SS", "SSR"],
+  "pools": {
+    "winner": {
+      "label": "赢家强化池（3选1）",
+      "choices": 3,
+      "tier_probs": {
+        "A": 48,
+        "S": 32,
+        "SS": 14,
+        "SSR": 6
+      },
+      "category_multipliers": {
+        "ime_assist": 1.0,
+        "chaos": 1.0
+      }
+    },
+    "loser_revenge": {
+      "label": "败者复仇池（2选1）",
+      "choices": 2,
+      "tier_probs": {
+        "A": 25,
+        "S": 45,
+        "SS": 22,
+        "SSR": 8
+      },
+      "category_multipliers": {
+        "ime_assist": 0.85,
+        "chaos": 1.65
+      }
+    }
+  },
+  "rubber_banding": {
+    "rank_bottom_50_pct": {
+      "label": "当前榜后50%弱势补偿",
+      "tier_deltas": { "A": -8, "S": 0, "SS": 5, "SSR": 3 },
+      "chaos_weight_mul": 1.35
+    },
+    "lose_streak_2_plus": {
+      "label": "2连败以上反制保底",
+      "tier_deltas": { "A": -13, "S": 0, "SS": 8, "SSR": 5 },
+      "chaos_weight_mul": 1.6,
+      "guarantee_min_tier": "S"
+    },
+    "win_streak_3_plus": {
+      "label": "3连胜领跑防雪球",
+      "tier_deltas": { "A": 3, "S": 2, "SS": -3, "SSR": -2 },
+      "chaos_weight_mul": 0.85
+    }
+  },
+  "rules": {
+    "no_duplicate_within_draft": true,
+    "max_ssr_per_draft": 1,
+    "ssr_pity_after_rounds": 4,
+    "ssr_pity_multiplier": 2.0,
+    "owned_passive_upgrade_weight_mul": 1.25
+  }
+}

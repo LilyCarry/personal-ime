@@ -1836,7 +1836,8 @@ body {
 }
 
 .shop-sheet {
-  max-height: 86vh;
+  max-height: 86dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1868,11 +1869,17 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .shop-scroll {
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 120px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  padding-bottom: 6px;
 }
 
 .shop-sec-title {
@@ -1902,6 +1909,7 @@ body {
 }
 
 .shop-buy-btn {
+  min-height: 36px;
   padding: 6px 11px;
   border-radius: 8px;
   border: 2px solid var(--ink);
@@ -1911,6 +1919,11 @@ body {
   font-weight: 900;
   cursor: pointer;
   white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.shop-buy-btn:active {
+  transform: translateY(1px);
 }
 
 .shop-buy-btn.is-bounty {
@@ -1938,6 +1951,11 @@ body {
   flex-direction: column;
   justify-content: space-between;
   gap: 6px;
+}
+
+.shop-card.is-equipped {
+  border-color: #ea580c;
+  background: #fff7ed;
 }
 
 .shop-card-name {

@@ -5,6 +5,8 @@ import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
+const MAX_ACTIVE_STOCK = 5;
+const ACTIVE_CAST_COOLDOWN_MS = 2500;
 
 const KB_ROWS = [
   ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
@@ -131,7 +133,9 @@ function loadProfile() {
       ...parsed,
       slots: {
         passives: Array.isArray(parsed.slots?.passives) ? parsed.slots.passives.slice(0, 4) : [null, null, null, null],
-        active: parsed.slots?.active || null
+        active: parsed.slots?.active
+          ? { id: parsed.slots.active.id, lv: 1, stock: Math.max(0, Number(parsed.slots.active.stock ?? 1)) }
+          : null
       }
     };
   } catch {
@@ -376,16 +380,27 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     resizeActiveCanvases();
   }
 
-  function syncSlotsFromServer(passivesMap, activeCardId) {
+  function syncSlotsFromServer(passivesMap, activeCardId, activeStock = null) {
     const passArr = [null, null, null, null];
     if (passivesMap && typeof passivesMap === 'object') {
       Object.entries(passivesMap).slice(0, 4).forEach(([id, lv], idx) => {
         passArr[idx] = { id, lv: Number(lv) || 1 };
       });
     }
+    let nextActive = null;
+    if (activeCardId) {
+      const fallbackStock = profile.slots.active?.id === activeCardId
+        ? Number(profile.slots.active?.stock ?? 1)
+        : 1;
+      nextActive = {
+        id: activeCardId,
+        lv: 1,
+        stock: typeof activeStock === 'number' ? Math.max(0, activeStock) : fallbackStock
+      };
+    }
     profile.slots = {
       passives: passArr,
-      active: activeCardId ? { id: activeCardId, lv: 1 } : null
+      active: nextActive
     };
     saveProfile(profile);
     renderLobbyDeck();
@@ -587,7 +602,10 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     const act = document.createElement('span');
     act.className = 'deck-pill is-active-slot' + (profile.slots.active ? '' : ' is-empty');
     if (profile.slots.active && cardById[profile.slots.active.id]) {
-      act.textContent = cardById[profile.slots.active.id].short_name;
+      const stk = Number(profile.slots.active.stock ?? 0);
+      act.textContent = stk > 0
+        ? `${cardById[profile.slots.active.id].short_name} x${stk}`
+        : cardById[profile.slots.active.id].short_name;
     } else {
       act.textContent = '主动位';
     }
@@ -887,6 +905,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     misses: 0,
     charge: 0,
     maxCharge: 5,
+    activeStock: 0,
+    activeCooldownUntil: 0,
+    lastCdText: '',
     shieldCharges: 0,
     feverUntil: 0,
     blackoutUntil: 0,
@@ -1057,16 +1078,34 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     const act = profile.slots.active ? cardById[profile.slots.active.id] : null;
     if (!act) {
       activeSkillName.textContent = '未装备主动牌';
-      activeSkillCharge.textContent = '赛后抽取解锁';
+      activeSkillCharge.textContent = '商城直购/赛后抽卡';
       btnUseActive.disabled = true;
       btnUseActive.classList.remove('is-ready');
       return;
     }
-    activeSkillName.textContent = act.short_name;
-    const ready = match.charge >= match.maxCharge;
-    activeSkillCharge.textContent = ready ? '点击释放' : `${match.charge}/${match.maxCharge} 连击`;
-    btnUseActive.disabled = !ready;
-    btnUseActive.classList.toggle('is-ready', ready);
+    activeSkillName.textContent = match.activeStock > 0
+      ? `${act.short_name} x${match.activeStock}`
+      : act.short_name;
+    const cdLeft = Math.max(0, match.activeCooldownUntil - performance.now());
+    if (cdLeft > 0) {
+      activeSkillCharge.textContent = `冷却 ${(cdLeft / 1000).toFixed(1)}s`;
+      btnUseActive.disabled = true;
+      btnUseActive.classList.remove('is-ready');
+      return;
+    }
+    if (match.charge >= match.maxCharge) {
+      activeSkillCharge.textContent = '满连击释放';
+      btnUseActive.disabled = false;
+      btnUseActive.classList.add('is-ready');
+    } else if (match.activeStock > 0) {
+      activeSkillCharge.textContent = `耗库存瞬发 (${match.charge}/${match.maxCharge})`;
+      btnUseActive.disabled = false;
+      btnUseActive.classList.add('is-ready');
+    } else {
+      activeSkillCharge.textContent = `${match.charge}/${match.maxCharge} 连击`;
+      btnUseActive.disabled = true;
+      btnUseActive.classList.remove('is-ready');
+    }
   }
 
   function advanceCursor() {
@@ -1225,13 +1264,26 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   }
 
   btnUseActive.addEventListener('click', () => {
-    if (!match.active || match.charge < match.maxCharge || !profile.slots.active) return;
+    const now = performance.now();
+    if (!match.active || !profile.slots.active || now < match.activeCooldownUntil) return;
     const actId = profile.slots.active.id;
-    // Keep active card equipped so player can recharge and cast multiple times in 60s race
-    match.charge = 0;
+    let useStock = false;
+    if (match.charge >= match.maxCharge) {
+      match.charge = 0;
+    } else if (match.activeStock > 0) {
+      useStock = true;
+      match.activeStock = Math.max(0, match.activeStock - 1);
+      profile.slots.active.stock = match.activeStock;
+      saveProfile(profile);
+      renderLobbyDeck();
+    } else {
+      return;
+    }
+    match.activeCooldownUntil = now + ACTIVE_CAST_COOLDOWN_MS;
+    match.lastCdText = '';
     updateActiveSkillButton();
 
-    sendWs({ type: 'cast_active', card_id: actId });
+    sendWs({ type: 'cast_active', card_id: actId, use_stock: useStock });
 
     if (actId === 'ai_instant_word') {
       match.wordIdx += 2;
@@ -1268,6 +1320,14 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.hits = 0;
     match.misses = 0;
     match.charge = msg.start_full_charge ? match.maxCharge : 2;
+    match.activeStock = typeof msg.active_stock === 'number'
+      ? Math.max(0, msg.active_stock)
+      : Number(profile.slots.active?.stock ?? 0);
+    if (profile.slots.active) {
+      profile.slots.active.stock = match.activeStock;
+    }
+    match.activeCooldownUntil = 0;
+    match.lastCdText = '';
     match.shieldCharges = shieldMax;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
@@ -1300,6 +1360,15 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   function applyServerChaosEvent(msg, now) {
     const cid = msg.card_id;
     const isMine = msg.by === match.myRole;
+    if (isMine && typeof msg.caster_active_stock === 'number') {
+      match.activeStock = Math.max(0, msg.caster_active_stock);
+      if (profile.slots.active) {
+        profile.slots.active.stock = match.activeStock;
+        saveProfile(profile);
+        renderLobbyDeck();
+      }
+      updateActiveSkillButton();
+    }
     if (cid === 'shared_fever') {
       match.feverUntil = now + 5500;
       matchToast.textContent = isMine ? '全场无双 5.5s! 爆发递减控速' : `${match.oppName} 开启全场无双!`;
@@ -1380,6 +1449,20 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       }
     } else {
       matchAutoFill.style.width = '0%';
+    }
+
+    if (match.activeCooldownUntil > 0) {
+      if (now < match.activeCooldownUntil) {
+        const cdText = `${((match.activeCooldownUntil - now) / 1000).toFixed(1)}s`;
+        if (cdText !== match.lastCdText) {
+          match.lastCdText = cdText;
+          updateActiveSkillButton();
+        }
+      } else {
+        match.activeCooldownUntil = 0;
+        match.lastCdText = '';
+        updateActiveSkillButton();
+      }
     }
 
     const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}${now < match.faultyUntil ? 1 : 0}${now < match.stunnedUntil ? 1 : 0}`;
@@ -1486,7 +1569,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     aEl.style.background = profile.slots.active ? '#FACC15' : '#E7E0D0';
     aEl.style.color = '#18181B';
     aEl.textContent = profile.slots.active && cardById[profile.slots.active.id]
-      ? cardById[profile.slots.active.id].short_name
+      ? (Number(profile.slots.active.stock ?? 0) > 0
+        ? `${cardById[profile.slots.active.id].short_name} x${profile.slots.active.stock}`
+        : cardById[profile.slots.active.id].short_name)
       : '主动';
     draftSlotDock.appendChild(aEl);
   }
@@ -1536,9 +1621,13 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       const entries = draftState.cards.map((card, idx) => {
         const style = themeCfg.card_tiers[card.tier] || themeCfg.card_tiers.A;
         const nextLv = Number(card.next_level || 1);
+        const isSameActive = card.slot_type === 'active' && profile.slots.active?.id === card.id;
+        const curActiveStock = isSameActive ? Number(profile.slots.active?.stock ?? 0) : 0;
         const slotTag = card.slot_type === 'passive' && nextLv > 1
           ? `升Lv${nextLv}`
-          : (card.slot_type === 'passive' ? '被动' : '主动');
+          : (card.slot_type === 'passive'
+            ? '被动'
+            : (isSameActive ? (curActiveStock >= MAX_ACTIVE_STOCK ? `已满x${MAX_ACTIVE_STOCK}` : '囤货+1') : '主动'));
 
         const wrap = document.createElement('div');
         wrap.className = `card-wrap rarity-${String(card.tier || 'A').toLowerCase()}`;
@@ -1644,9 +1733,16 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         }
         profile.slots.passives[targetDomIdx] = { id: card.id, lv: 1 };
       }
-    } else {
-      profile.slots.active = { id: card.id, lv: 1 };
-    }
+      } else {
+        if (profile.slots.active && profile.slots.active.id === card.id) {
+          const nextStock = Math.min(MAX_ACTIVE_STOCK, Number(profile.slots.active.stock ?? 0) + 1);
+          profile.slots.active = { id: card.id, lv: 1, stock: nextStock };
+          label = nextStock >= MAX_ACTIVE_STOCK ? `囤货满 x${nextStock}` : `囤货+1 (x${nextStock})`;
+        } else {
+          profile.slots.active = { id: card.id, lv: 1, stock: 1 };
+          label = '已装入 x1';
+        }
+      }
     saveProfile(profile);
     renderLobbyDeck();
     sendWs({ type: 'draft_pick', card_id: card.id, replace_id: replaceId });
@@ -1763,84 +1859,144 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     }, 5500);
   }
 
-  function renderShopModal() {
-    updateCoinDisplay();
-    const myCoins = Number(profile.coins ?? 0);
+  const shopCardEls = new Map();
+  let lastBountySig = '';
 
-    const others = (wsState.leaderboard || []).filter((p) => p.player_id !== profile.playerId && p.nickname);
-    const prevVal = shopBountySelect.value;
-    shopBountySelect.innerHTML = '';
-    if (!others.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '暂无其他榜单对手';
-      shopBountySelect.appendChild(opt);
-      btnPlaceBounty.disabled = true;
-    } else {
-      others.forEach((p) => {
-        const opt = document.createElement('option');
-        opt.value = p.player_id;
-        const bText = Number(p.bounty_coins || 0) > 0 ? ` · 赏金${p.bounty_coins}` : '';
-        opt.textContent = `#${p.rank} ${p.nickname}${bText}`;
-        shopBountySelect.appendChild(opt);
-      });
-      if (prevVal && others.some((o) => o.player_id === prevVal)) {
-        shopBountySelect.value = prevVal;
-      }
-      btnPlaceBounty.disabled = myCoins < 30;
+  function showShopFeedback(text, isError = false) {
+    shopFeedback.textContent = text;
+    shopFeedback.className = 'shop-feedback' + (isError ? ' is-error' : '');
+  }
+
+  function syncNicknameBeforeShopAction() {
+    const val = nicknameInput.value.trim();
+    if (val && val !== profile.nickname) {
+      profile.nickname = val;
+      saveProfile(profile);
+      sendJoin();
     }
-    btnSendMegaphone.disabled = myCoins < 20;
+  }
 
+  function ensureShopGridBuilt() {
+    if (shopCardEls.size > 0) return;
     shopItemsGrid.innerHTML = '';
     shopCatalog
       .filter((item) => item.category === 'buff' || item.category === 'card')
       .forEach((item) => {
         const card = document.createElement('div');
         card.className = 'shop-card';
-        const isBuffOwned = item.category === 'buff' && (profile.nextMatchBuffs || []).includes(item.buff_key);
-        const isCardEquipped = item.category === 'card' && profile.slots.active?.id === item.card_id;
-        const btnLabel = isBuffOwned
-          ? '已备战'
-          : (isCardEquipped ? '已装备' : `购买 ${item.cost}金`);
-        const disabled = isBuffOwned || myCoins < item.cost;
         card.innerHTML = `
           <div>
             <div class="shop-card-name">${escapeHtml(item.name)}</div>
             <div class="shop-card-desc">${escapeHtml(item.desc)}</div>
           </div>
-          <button type="button" class="shop-buy-btn" ${disabled ? 'disabled' : ''}>${btnLabel}</button>
+          <button type="button" class="shop-buy-btn">购买 ${item.cost}金</button>
         `;
-        card.querySelector('button').addEventListener('click', () => {
-          if (!ensureNickname()) return;
-          sendWs({ type: 'shop_buy', item_id: item.id });
+        const btn = card.querySelector('button');
+        btn.addEventListener('click', () => {
+          syncNicknameBeforeShopAction();
+          if (!sendWs({ type: 'shop_buy', item_id: item.id })) {
+            connectWs();
+            showShopFeedback('服务器重连中，请稍候 1 秒再试', true);
+          }
         });
+        shopCardEls.set(item.id, { card, btn, item });
         shopItemsGrid.appendChild(card);
       });
   }
 
+  function updateShopModalState() {
+    ensureShopGridBuilt();
+    updateCoinDisplay();
+    const myCoins = Number(profile.coins ?? 0);
+
+    const others = (wsState.leaderboard || []).filter((p) => p.player_id !== profile.playerId && p.nickname);
+    const bountySig = others
+      .map((p) => `${p.player_id}:${p.rank}:${p.nickname}:${p.bounty_coins || 0}`)
+      .join('|');
+    if (bountySig !== lastBountySig && document.activeElement !== shopBountySelect) {
+      lastBountySig = bountySig;
+      const prevVal = shopBountySelect.value;
+      shopBountySelect.innerHTML = '';
+      if (!others.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '暂无其他榜单对手';
+        shopBountySelect.appendChild(opt);
+      } else {
+        others.forEach((p) => {
+          const opt = document.createElement('option');
+          opt.value = p.player_id;
+          const bText = Number(p.bounty_coins || 0) > 0 ? ` · 赏金${p.bounty_coins}` : '';
+          opt.textContent = `#${p.rank} ${p.nickname}${bText}`;
+          shopBountySelect.appendChild(opt);
+        });
+        if (prevVal && others.some((o) => o.player_id === prevVal)) {
+          shopBountySelect.value = prevVal;
+        }
+      }
+    }
+    btnPlaceBounty.disabled = !others.length || myCoins < 30;
+    btnSendMegaphone.disabled = myCoins < 20;
+
+    shopCardEls.forEach(({ card, btn, item }) => {
+      if (item.category === 'buff') {
+        const isBuffOwned = (profile.nextMatchBuffs || []).includes(item.buff_key);
+        card.classList.toggle('is-equipped', isBuffOwned);
+        btn.textContent = isBuffOwned ? '已备战' : `购买 ${item.cost}金`;
+        btn.disabled = isBuffOwned || myCoins < item.cost;
+      } else {
+        const isEquipped = profile.slots.active?.id === item.card_id;
+        const curStock = isEquipped ? Number(profile.slots.active?.stock ?? 0) : 0;
+        const isMaxed = isEquipped && curStock >= MAX_ACTIVE_STOCK;
+        card.classList.toggle('is-equipped', isEquipped);
+        if (isMaxed) {
+          btn.textContent = `库存已满(${curStock}/${MAX_ACTIVE_STOCK})`;
+        } else if (isEquipped) {
+          btn.textContent = `囤货+1 (${item.cost}金·x${curStock})`;
+        } else {
+          btn.textContent = `购买 ${item.cost}金`;
+        }
+        btn.disabled = isMaxed || myCoins < item.cost;
+      }
+    });
+  }
+
   btnOpenShop.addEventListener('click', () => {
     shopFeedback.classList.add('is-hidden');
-    renderShopModal();
+    updateShopModalState();
     modalShop.classList.remove('is-hidden');
   });
   btnCloseShop.addEventListener('click', () => {
     modalShop.classList.add('is-hidden');
   });
+  modalShop.addEventListener('click', (e) => {
+    if (e.target === modalShop) {
+      modalShop.classList.add('is-hidden');
+    }
+  });
   btnSendMegaphone.addEventListener('click', () => {
-    if (!ensureNickname()) return;
+    syncNicknameBeforeShopAction();
     const text = shopMegaphoneInput.value.trim();
     if (!text) {
-      shopFeedback.textContent = '请先输入大喇叭喊话内容';
-      shopFeedback.className = 'shop-feedback is-error';
+      showShopFeedback('请先输入大喇叭喊话内容', true);
       return;
     }
-    sendWs({ type: 'shop_buy', item_id: 'megaphone', text });
+    if (!sendWs({ type: 'shop_buy', item_id: 'megaphone', text })) {
+      connectWs();
+      showShopFeedback('服务器重连中，请稍候 1 秒再试', true);
+    }
   });
   btnPlaceBounty.addEventListener('click', () => {
-    if (!ensureNickname()) return;
+    syncNicknameBeforeShopAction();
     const targetId = shopBountySelect.value;
-    if (!targetId) return;
-    sendWs({ type: 'shop_buy', item_id: 'place_bounty', target_id: targetId });
+    if (!targetId) {
+      showShopFeedback('请选择一位榜单上的其他对手', true);
+      return;
+    }
+    if (!sendWs({ type: 'shop_buy', item_id: 'place_bounty', target_id: targetId })) {
+      connectWs();
+      showShopFeedback('服务器重连中，请稍候 1 秒再试', true);
+    }
   });
 
   // ------------------------------------------------------------------
@@ -1860,12 +2016,16 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         profile.losses = Number(msg.losses ?? profile.losses);
         profile.winStreak = Number(msg.win_streak ?? profile.winStreak);
         profile.rank = Number(msg.rank ?? 0);
-        syncSlotsFromServer(msg.passives, msg.active_card);
+        syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
         break;
 
       case 'deck_sync':
-        syncSlotsFromServer(msg.passives, msg.active_card);
+        syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
+        if (typeof msg.active_stock === 'number') {
+          match.activeStock = Math.max(0, msg.active_stock);
+          updateActiveSkillButton();
+        }
         break;
 
       case 'lobby_snapshot':
@@ -1875,7 +2035,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         wsState.rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
         updateWsBadges();
         renderLeaderboard(false);
-        if (!modalShop.classList.contains('is-hidden')) renderShopModal();
+        if (!modalShop.classList.contains('is-hidden')) updateShopModalState();
         break;
 
       case 'global_announcement':
@@ -1886,16 +2046,17 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         if (typeof msg.coins === 'number') profile.coins = msg.coins;
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
         if ('active_card' in msg) {
-          profile.slots.active = msg.active_card ? { id: msg.active_card, lv: 1 } : null;
+          profile.slots.active = msg.active_card
+            ? { id: msg.active_card, lv: 1, stock: Math.max(0, Number(msg.active_stock ?? 1)) }
+            : null;
         }
         saveProfile(profile);
         renderLobbyDeck();
         if (msg.ok && msg.item_id === 'megaphone') {
           shopMegaphoneInput.value = '';
         }
-        shopFeedback.textContent = msg.message || (msg.ok ? '购买成功' : '操作失败');
-        shopFeedback.className = 'shop-feedback' + (msg.ok ? '' : ' is-error');
-        renderShopModal();
+        showShopFeedback(msg.message || (msg.ok ? '购买成功' : '操作失败'), !msg.ok);
+        updateShopModalState();
         break;
 
       case 'match_found':
@@ -1915,7 +2076,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
       case 'room_sync':
         spectateState.active = false;
-        syncSlotsFromServer(msg.passives, msg.active_card);
+        syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         beginLiveMatch(msg);
         break;
 
@@ -1979,6 +2140,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         profile.coins = Number(msg.coins ?? profile.coins);
         profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
+        if ('active_card' in msg && profile.slots.active && typeof msg.active_stock === 'number') {
+          profile.slots.active.stock = Math.max(0, msg.active_stock);
+        }
         profile.rank = Number(msg.rank ?? profile.rank);
         saveProfile(profile);
         updateRankBadge();
@@ -1999,7 +2163,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         profile.score = Number(msg.score ?? profile.score);
         profile.coins = Number(msg.coins ?? profile.coins);
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
-        syncSlotsFromServer(msg.passives, msg.active_card);
+        syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
         break;
 

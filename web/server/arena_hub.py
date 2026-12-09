@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / "config"
+MAX_ACTIVE_STOCK = 5
 
 SHOP_CATALOG: list[dict[str, Any]] = [
     {
@@ -203,6 +204,7 @@ def roll_draft(
     pool_name: str,
     passives: dict[str, int],
     active_card: str | None = None,
+    active_stock: int = 0,
     in_bottom_half: bool = False,
     lose_streak: int = 0,
     win_streak: int = 0,
@@ -314,7 +316,7 @@ def roll_draft(
             if card.get("slot_type") == "passive" and passives.get(cid, 0) > 0:
                 w *= upgrade_mul
             elif card.get("slot_type") == "active" and active_card == cid:
-                w *= 0.45
+                w *= 0.75 if active_stock < MAX_ACTIVE_STOCK else 0.15
             weights.append(max(0.01, w))
 
         picked = rand.choices(pool_candidates, weights=weights, k=1)[0]
@@ -358,6 +360,7 @@ class PlayerSession:
     rounds_since_ssr: int = 0
     passives: dict[str, int] = field(default_factory=dict)
     active_card: str | None = None
+    active_stock: int = 0
     queued_at: float = 0.0
     disconnected_at: float | None = None
     pending_draft: list[dict[str, Any]] | None = None
@@ -412,6 +415,8 @@ class MatchRoom:
     fever_tick_thief_m: float = 0.0
     police_shield: bool = False
     thief_shield: bool = False
+    police_last_cast_at: float = 0.0
+    thief_last_cast_at: float = 0.0
     spectators: set[str] = field(default_factory=set)
     challenger_queue: list[str] = field(default_factory=list)
     finished: bool = False
@@ -635,6 +640,7 @@ class ArenaHub:
                     "is_bot": p.is_bot,
                     "passives": dict(p.passives),
                     "active_card": p.active_card,
+                    "active_stock": p.active_stock,
                 }
             )
         return out
@@ -829,6 +835,7 @@ class ArenaHub:
                     "thief_pos": room.thief_pos,
                     "start_full_charge": full_charge,
                     "has_first_shield": has_shield,
+                    "active_stock": sess.active_stock,
                 }
             )
             self._enqueue(sess, payload, droppable=False)
@@ -985,6 +992,7 @@ class ArenaHub:
                 pool_name=pool_name,
                 passives=sess.passives,
                 active_card=sess.active_card,
+                active_stock=sess.active_stock,
                 in_bottom_half=in_bottom_half,
                 lose_streak=sess.lose_streak,
                 win_streak=sess.win_streak,
@@ -1018,6 +1026,8 @@ class ArenaHub:
                     "bounty_coins": sess.bounty_coins,
                     "bounty_claimed": claimed_bounty if won else 0,
                     "next_match_buffs": list(sess.next_match_buffs),
+                    "active_card": sess.active_card,
+                    "active_stock": sess.active_stock,
                     "rank": rank_idx,
                     "win_streak": sess.win_streak,
                     "pool": pool_name,
@@ -1077,6 +1087,16 @@ class ArenaHub:
         for screen in list(self.screens.values()):
             self._enqueue(screen, raw, droppable=False)
 
+    def _grant_active_card(self, session: PlayerSession, card_id: str) -> tuple[bool, int]:
+        if session.active_card == card_id:
+            if session.active_stock >= MAX_ACTIVE_STOCK:
+                return False, session.active_stock
+            session.active_stock += 1
+            return True, session.active_stock
+        session.active_card = card_id
+        session.active_stock = 1
+        return True, 1
+
     def _apply_draft_pick(
         self,
         session: PlayerSession,
@@ -1091,7 +1111,7 @@ class ArenaHub:
             card = self.cards_by_id.get(card_id)
             if card is not None:
                 if card.get("slot_type") == "active":
-                    session.active_card = card_id
+                    self._grant_active_card(session, card_id)
                 else:
                     cur_lv = session.passives.get(card_id, 0)
                     if cur_lv > 0:
@@ -1219,6 +1239,7 @@ class ArenaHub:
                 "by": "police" if is_police else "thief",
                 "card_id": card_id,
                 "blocked_by_shield": blocked_by_shield,
+                "caster_active_stock": caster_session.active_stock if caster_session is not None else 0,
             }
         )
         for target_id in (room.police_id, room.thief_id, *room.spectators):
@@ -1506,6 +1527,7 @@ class ArenaHub:
                             "remain_sec": round(max(0.0, room.duration_sec - (now - room.started_at)), 2),
                             "passives": dict(session.passives),
                             "active_card": session.active_card,
+                            "active_stock": session.active_stock,
                         }
                     ),
                     droppable=False,
@@ -1533,6 +1555,7 @@ class ArenaHub:
                             "rank": rank_idx if session.nickname else 0,
                             "passives": dict(session.passives),
                             "active_card": session.active_card,
+                            "active_stock": session.active_stock,
                         }
                     ),
                     droppable=False,
@@ -1583,6 +1606,7 @@ class ArenaHub:
         if mtype == "reset_deck":
             session.passives.clear()
             session.active_card = None
+            session.active_stock = 0
             self._enqueue(
                 session,
                 _json_dumps(
@@ -1590,6 +1614,7 @@ class ArenaHub:
                         "type": "deck_sync",
                         "passives": {},
                         "active_card": None,
+                        "active_stock": 0,
                     }
                 ),
                 droppable=False,
@@ -1769,6 +1794,28 @@ class ArenaHub:
             room = self.rooms[session.room_id]
             card_id = str(msg.get("card_id") or session.active_card or "banana_peel")
             is_police = (room.police_id == session.player_id)
+            use_stock = bool(msg.get("use_stock", False))
+            last_cast_at = room.police_last_cast_at if is_police else room.thief_last_cast_at
+            if use_stock:
+                if session.active_stock <= 0 or (now - last_cast_at) < 2.0:
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "deck_sync",
+                                "passives": dict(session.passives),
+                                "active_card": session.active_card,
+                                "active_stock": session.active_stock,
+                            }
+                        ),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                session.active_stock = max(0, session.active_stock - 1)
+            if is_police:
+                room.police_last_cast_at = now
+            else:
+                room.thief_last_cast_at = now
             self._apply_active_card(
                 room,
                 caster_session=session,
@@ -1854,6 +1901,7 @@ class ArenaHub:
                         "type": "draft_confirmed",
                         "passives": session.passives,
                         "active_card": session.active_card,
+                        "active_stock": session.active_stock,
                         "score": session.score,
                         "coins": session.coins,
                         "bounty_coins": session.bounty_coins,
@@ -1957,9 +2005,31 @@ class ArenaHub:
                 result_msg = f"已购入下局加成 [{item['name']}]"
 
             elif cat == "card":
+                target_cid = str(item["card_id"])
+                same_card = (session.active_card == target_cid)
+                if same_card and session.active_stock >= MAX_ACTIVE_STOCK:
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "shop_result",
+                                "ok": False,
+                                "item_id": item_id,
+                                "coins": session.coins,
+                                "active_card": session.active_card,
+                                "active_stock": session.active_stock,
+                                "message": f"[{item['name']}] 库存已满（上限 {MAX_ACTIVE_STOCK} 个）",
+                            }
+                        ),
+                        droppable=False,
+                    )
+                    return conn_player_id
                 session.coins -= cost
-                session.active_card = str(item["card_id"])
-                result_msg = f"已直购并装备 [{item['name']}]"
+                _, new_stock = self._grant_active_card(session, target_cid)
+                if same_card:
+                    result_msg = f"[{item['name']}] 囤货 +1（当前库存 x{new_stock}/{MAX_ACTIVE_STOCK}）"
+                else:
+                    result_msg = f"已直购并装备 [{item['name']}]（库存 x{new_stock}）"
 
             self._enqueue(
                 session,
@@ -1971,6 +2041,7 @@ class ArenaHub:
                         "coins": session.coins,
                         "bounty_coins": session.bounty_coins,
                         "active_card": session.active_card,
+                        "active_stock": session.active_stock,
                         "next_match_buffs": list(session.next_match_buffs),
                         "message": result_msg,
                     }
@@ -2103,6 +2174,7 @@ class ArenaHub:
             "room_id": sess.room_id if sess else None,
             "passives": dict(sess.passives) if sess else {},
             "active_card": sess.active_card if sess else None,
+            "active_stock": sess.active_stock if sess else 0,
         }
 
     def list_bots(self) -> list[dict[str, Any]]:
@@ -2268,6 +2340,7 @@ class ArenaHub:
         if updates.get("reset_deck"):
             sess.passives.clear()
             sess.active_card = None
+            sess.active_stock = 0
         rank_idx, _ = self._player_rank(player_id)
         return {
             "rank": rank_idx,
@@ -2281,6 +2354,7 @@ class ArenaHub:
             "is_bot": sess.is_bot,
             "passives": dict(sess.passives),
             "active_card": sess.active_card,
+            "active_stock": sess.active_stock,
         }
 
     def delete_player(self, player_id: str) -> bool:
@@ -2333,6 +2407,7 @@ class ArenaHub:
                 sess.rounds_since_ssr = 0
                 sess.passives.clear()
                 sess.active_card = None
+                sess.active_stock = 0
         return {"removed": removed, "remaining": len(self.players)}
 
     def get_config(self) -> dict[str, Any]:

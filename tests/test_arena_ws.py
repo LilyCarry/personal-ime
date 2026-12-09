@@ -261,3 +261,95 @@ def test_arena_shop_megaphone_bounty_buff_and_card_buy(tmp_path: Path, monkeypat
             assert end_b["bounty_claimed"] == 40
             claimed_ann = _recv_until_type(ws_target, {"global_announcement"})
             assert claimed_ann["kind"] == "bounty_claimed"
+
+
+def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "stockpile.db")
+
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_stk_a", "nickname": "StockA", "role_pref": "police"})
+            _recv_until_type(ws_a, {"joined"})
+            ws_b.send_json({"type": "join", "player_id": "p_stk_b", "nickname": "StockB", "role_pref": "thief"})
+            _recv_until_type(ws_b, {"joined"})
+
+            # Grant plenty of coins via admin
+            upd = client.patch(
+                "/api/arena/admin/players/p_stk_a",
+                headers={"X-Admin-Token": "test-secret"},
+                json={"coins": 500},
+            )
+            assert upd.status_code == 200
+
+            # Buy same active card 5 times -> stock 1..5
+            for expected_stock in range(1, 6):
+                ws_a.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+                res = _recv_until_type(ws_a, {"shop_result"})
+                assert res["ok"] is True
+                assert res["active_card"] == "banana_peel"
+                assert res["active_stock"] == expected_stock
+            coins_at_full = res["coins"]
+            assert coins_at_full == 500 - 5 * 35
+
+            # 6th purchase of same active card rejected without deducting coins
+            ws_a.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            res6 = _recv_until_type(ws_a, {"shop_result"})
+            assert res6["ok"] is False
+            assert res6["active_stock"] == 5
+            assert res6["coins"] == coins_at_full
+
+            # Buying a different active card switches slot & resets stock to 1
+            ws_a.send_json({"type": "shop_buy", "item_id": "buy_faulty_key"})
+            sw = _recv_until_type(ws_a, {"shop_result"})
+            assert sw["ok"] is True
+            assert sw["active_card"] == "faulty_key"
+            assert sw["active_stock"] == 1
+
+            # Buy faulty_key once more -> stock 2, then start match
+            ws_a.send_json({"type": "shop_buy", "item_id": "buy_faulty_key"})
+            sw2 = _recv_until_type(ws_a, {"shop_result"})
+            assert sw2["active_stock"] == 2
+
+            ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_stk_a"})
+            m_a = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+            assert m_a["active_stock"] == 2
+
+            # Combo-first cast (use_stock=False) preserves active_stock == 2
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": False})
+            ch1 = _recv_until_type(ws_a, {"chaos_event"})
+            assert ch1["caster_active_stock"] == 2
+
+            # Immediate use_stock=True within 2s cooldown is rejected via deck_sync with stock still 2
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": True})
+            ds = _recv_until_type(ws_a, {"deck_sync"})
+            assert ds["active_stock"] == 2
+
+            # End match, pick faulty_key in draft -> increments stock from 2 to 3
+            ws_b.send_json({"type": "quit_match"})
+            _recv_until_type(ws_a, {"match_end"})
+            _recv_until_type(ws_b, {"match_end"})
+            ws_a.send_json({"type": "draft_pick", "card_id": "faulty_key"})
+            dc = _recv_until_type(ws_a, {"draft_confirmed"})
+            assert dc["active_card"] == "faulty_key"
+            assert dc["active_stock"] == 3
+
+            # Start fresh match -> use_stock=True consumes 1 stock (3 -> 2)
+            ws_b.send_json({"type": "draft_pick", "card_id": "skip"})
+            _recv_until_type(ws_b, {"draft_confirmed"})
+            ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_stk_a"})
+            m2_a = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+            assert m2_a["active_stock"] == 3
+
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": True})
+            ch2 = _recv_until_type(ws_a, {"chaos_event"})
+            assert ch2["caster_active_stock"] == 2

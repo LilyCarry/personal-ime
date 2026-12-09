@@ -6,7 +6,7 @@ import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
 const MAX_ACTIVE_STOCK = 5;
-const ACTIVE_CAST_COOLDOWN_MS = 2500;
+const ACTIVE_CAST_COOLDOWN_MS = 6000;
 
 const KB_ROWS = [
   ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
@@ -133,8 +133,8 @@ function loadProfile() {
       ...parsed,
       slots: {
         passives: Array.isArray(parsed.slots?.passives) ? parsed.slots.passives.slice(0, 4) : [null, null, null, null],
-        active: parsed.slots?.active
-          ? { id: parsed.slots.active.id, lv: 1, stock: Math.max(0, Number(parsed.slots.active.stock ?? 1)) }
+        active: parsed.slots?.active && Number(parsed.slots.active.stock ?? 1) > 0
+          ? { id: parsed.slots.active.id, lv: 1, stock: Math.max(1, Number(parsed.slots.active.stock ?? 1)) }
           : null
       }
     };
@@ -388,14 +388,14 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       });
     }
     let nextActive = null;
-    if (activeCardId) {
+    if (activeCardId && (typeof activeStock !== 'number' || activeStock > 0)) {
       const fallbackStock = profile.slots.active?.id === activeCardId
         ? Number(profile.slots.active?.stock ?? 1)
         : 1;
       nextActive = {
         id: activeCardId,
         lv: 1,
-        stock: typeof activeStock === 'number' ? Math.max(0, activeStock) : fallbackStock
+        stock: typeof activeStock === 'number' ? activeStock : fallbackStock
       };
     }
     profile.slots = {
@@ -904,7 +904,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     hits: 0,
     misses: 0,
     charge: 0,
-    maxCharge: 5,
+    maxCharge: 8,
     activeStock: 0,
     activeCooldownUntil: 0,
     lastCdText: '',
@@ -1076,16 +1076,14 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
   function updateActiveSkillButton() {
     const act = profile.slots.active ? cardById[profile.slots.active.id] : null;
-    if (!act) {
-      activeSkillName.textContent = '未装备主动牌';
+    if (!act || match.activeStock <= 0) {
+      activeSkillName.textContent = '无主动道具';
       activeSkillCharge.textContent = '商城直购/赛后抽卡';
       btnUseActive.disabled = true;
       btnUseActive.classList.remove('is-ready');
       return;
     }
-    activeSkillName.textContent = match.activeStock > 0
-      ? `${act.short_name} x${match.activeStock}`
-      : act.short_name;
+    activeSkillName.textContent = `${act.short_name} x${match.activeStock}`;
     const cdLeft = Math.max(0, match.activeCooldownUntil - performance.now());
     if (cdLeft > 0) {
       activeSkillCharge.textContent = `冷却 ${(cdLeft / 1000).toFixed(1)}s`;
@@ -1094,11 +1092,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       return;
     }
     if (match.charge >= match.maxCharge) {
-      activeSkillCharge.textContent = '满连击释放';
-      btnUseActive.disabled = false;
-      btnUseActive.classList.add('is-ready');
-    } else if (match.activeStock > 0) {
-      activeSkillCharge.textContent = `耗库存瞬发 (${match.charge}/${match.maxCharge})`;
+      activeSkillCharge.textContent = '点击释放 (耗1个)';
       btnUseActive.disabled = false;
       btnUseActive.classList.add('is-ready');
     } else {
@@ -1265,25 +1259,30 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
   btnUseActive.addEventListener('click', () => {
     const now = performance.now();
-    if (!match.active || !profile.slots.active || now < match.activeCooldownUntil) return;
-    const actId = profile.slots.active.id;
-    let useStock = false;
-    if (match.charge >= match.maxCharge) {
-      match.charge = 0;
-    } else if (match.activeStock > 0) {
-      useStock = true;
-      match.activeStock = Math.max(0, match.activeStock - 1);
-      profile.slots.active.stock = match.activeStock;
-      saveProfile(profile);
-      renderLobbyDeck();
-    } else {
+    if (
+      !match.active
+      || !profile.slots.active
+      || match.activeStock <= 0
+      || match.charge < match.maxCharge
+      || now < match.activeCooldownUntil
+    ) {
       return;
     }
+    const actId = profile.slots.active.id;
+    match.charge = 0;
+    match.activeStock = Math.max(0, match.activeStock - 1);
+    if (match.activeStock <= 0) {
+      profile.slots.active = null;
+    } else {
+      profile.slots.active.stock = match.activeStock;
+    }
+    saveProfile(profile);
+    renderLobbyDeck();
     match.activeCooldownUntil = now + ACTIVE_CAST_COOLDOWN_MS;
     match.lastCdText = '';
     updateActiveSkillButton();
 
-    sendWs({ type: 'cast_active', card_id: actId, use_stock: useStock });
+    sendWs({ type: 'cast_active', card_id: actId });
 
     if (actId === 'ai_instant_word') {
       match.wordIdx += 2;
@@ -1319,11 +1318,13 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.combo = 0;
     match.hits = 0;
     match.misses = 0;
-    match.charge = msg.start_full_charge ? match.maxCharge : 2;
+    match.charge = msg.start_full_charge ? match.maxCharge : 0;
     match.activeStock = typeof msg.active_stock === 'number'
       ? Math.max(0, msg.active_stock)
       : Number(profile.slots.active?.stock ?? 0);
-    if (profile.slots.active) {
+    if (match.activeStock <= 0) {
+      profile.slots.active = null;
+    } else if (profile.slots.active) {
       profile.slots.active.stock = match.activeStock;
     }
     match.activeCooldownUntil = 0;
@@ -1360,13 +1361,15 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   function applyServerChaosEvent(msg, now) {
     const cid = msg.card_id;
     const isMine = msg.by === match.myRole;
-    if (isMine && typeof msg.caster_active_stock === 'number') {
-      match.activeStock = Math.max(0, msg.caster_active_stock);
-      if (profile.slots.active) {
-        profile.slots.active.stock = match.activeStock;
-        saveProfile(profile);
-        renderLobbyDeck();
+    if (isMine && 'caster_active_stock' in msg) {
+      match.activeStock = Math.max(0, Number(msg.caster_active_stock));
+      if (!msg.caster_active_card || match.activeStock <= 0) {
+        profile.slots.active = null;
+      } else {
+        profile.slots.active = { id: msg.caster_active_card, lv: 1, stock: match.activeStock };
       }
+      saveProfile(profile);
+      renderLobbyDeck();
       updateActiveSkillButton();
     }
     if (cid === 'shared_fever') {
@@ -2046,8 +2049,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         if (typeof msg.coins === 'number') profile.coins = msg.coins;
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
         if ('active_card' in msg) {
-          profile.slots.active = msg.active_card
-            ? { id: msg.active_card, lv: 1, stock: Math.max(0, Number(msg.active_stock ?? 1)) }
+          profile.slots.active = (msg.active_card && Number(msg.active_stock ?? 1) > 0)
+            ? { id: msg.active_card, lv: 1, stock: Number(msg.active_stock ?? 1) }
             : null;
         }
         saveProfile(profile);
@@ -2140,8 +2143,11 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         profile.coins = Number(msg.coins ?? profile.coins);
         profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
-        if ('active_card' in msg && profile.slots.active && typeof msg.active_stock === 'number') {
-          profile.slots.active.stock = Math.max(0, msg.active_stock);
+        if ('active_card' in msg) {
+          profile.slots.active = (msg.active_card && Number(msg.active_stock ?? 0) > 0)
+            ? { id: msg.active_card, lv: 1, stock: Number(msg.active_stock) }
+            : null;
+          renderLobbyDeck();
         }
         profile.rank = Number(msg.rank ?? profile.rank);
         saveProfile(profile);

@@ -18,6 +18,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / "config"
 MAX_ACTIVE_STOCK = 5
+ACTIVE_CAST_COOLDOWN_SEC = 5.5
+BOT_CAST_COOLDOWN_SEC = 7.5
 
 SHOP_CATALOG: list[dict[str, Any]] = [
     {
@@ -415,8 +417,8 @@ class MatchRoom:
     fever_tick_thief_m: float = 0.0
     police_shield: bool = False
     thief_shield: bool = False
-    police_last_cast_at: float = 0.0
-    thief_last_cast_at: float = 0.0
+    police_last_cast_at: float = -100.0
+    thief_last_cast_at: float = -100.0
     spectators: set[str] = field(default_factory=set)
     challenger_queue: list[str] = field(default_factory=list)
     finished: bool = False
@@ -1088,7 +1090,7 @@ class ArenaHub:
             self._enqueue(screen, raw, droppable=False)
 
     def _grant_active_card(self, session: PlayerSession, card_id: str) -> tuple[bool, int]:
-        if session.active_card == card_id:
+        if session.active_card == card_id and session.active_stock > 0:
             if session.active_stock >= MAX_ACTIVE_STOCK:
                 return False, session.active_stock
             session.active_stock += 1
@@ -1096,6 +1098,12 @@ class ArenaHub:
         session.active_card = card_id
         session.active_stock = 1
         return True, 1
+
+    def _consume_active_stock(self, session: PlayerSession) -> None:
+        session.active_stock = max(0, session.active_stock - 1)
+        if session.active_stock <= 0:
+            session.active_card = None
+            session.active_stock = 0
 
     def _apply_draft_pick(
         self,
@@ -1186,7 +1194,6 @@ class ArenaHub:
         card_id: str,
         now: float,
     ) -> None:
-        # Keep active card equipped so players can recharge & recast in longer 60s chase
         room.chaos_count += 1
         caster_role = "police" if is_police else "thief"
         blocked_by_shield = False
@@ -1239,6 +1246,7 @@ class ArenaHub:
                 "by": "police" if is_police else "thief",
                 "card_id": card_id,
                 "blocked_by_shield": blocked_by_shield,
+                "caster_active_card": caster_session.active_card if caster_session is not None else None,
                 "caster_active_stock": caster_session.active_stock if caster_session is not None else 0,
             }
         )
@@ -1327,12 +1335,25 @@ class ArenaHub:
             if (room.thief_hits % 5) == 0:
                 room.thief_words += 1
 
-        if sess.active_card and (now - room.started_at) >= 4.0 and self._bot_rng.random() < 0.14:
+        last_cast_at = room.police_last_cast_at if is_police else room.thief_last_cast_at
+        if (
+            sess.active_card
+            and sess.active_stock > 0
+            and (now - room.started_at) >= 5.0
+            and (now - last_cast_at) >= BOT_CAST_COOLDOWN_SEC
+            and self._bot_rng.random() < 0.08
+        ):
+            cid = sess.active_card
+            self._consume_active_stock(sess)
+            if is_police:
+                room.police_last_cast_at = now
+            else:
+                room.thief_last_cast_at = now
             self._apply_active_card(
                 room,
                 caster_session=sess,
                 is_police=is_police,
-                card_id=sess.active_card,
+                card_id=cid,
                 now=now,
             )
 
@@ -1506,6 +1527,9 @@ class ArenaHub:
                 session.nickname = raw_nick
             session.role_pref = role_pref
             session.disconnected_at = None
+            if session.active_card is not None and session.active_stock <= 0:
+                session.active_card = None
+                session.active_stock = 0
 
             if session.room_id and session.room_id in self.rooms:
                 room = self.rooms[session.room_id]
@@ -1792,26 +1816,31 @@ class ArenaHub:
             if not session.room_id or session.room_id not in self.rooms:
                 return conn_player_id
             room = self.rooms[session.room_id]
-            card_id = str(msg.get("card_id") or session.active_card or "banana_peel")
             is_police = (room.police_id == session.player_id)
-            use_stock = bool(msg.get("use_stock", False))
             last_cast_at = room.police_last_cast_at if is_police else room.thief_last_cast_at
-            if use_stock:
-                if session.active_stock <= 0 or (now - last_cast_at) < 2.0:
-                    self._enqueue(
-                        session,
-                        _json_dumps(
-                            {
-                                "type": "deck_sync",
-                                "passives": dict(session.passives),
-                                "active_card": session.active_card,
-                                "active_stock": session.active_stock,
-                            }
-                        ),
-                        droppable=False,
-                    )
-                    return conn_player_id
-                session.active_stock = max(0, session.active_stock - 1)
+            if (
+                not session.active_card
+                or session.active_stock <= 0
+                or (now - last_cast_at) < ACTIVE_CAST_COOLDOWN_SEC
+            ):
+                if session.active_stock <= 0:
+                    session.active_card = None
+                    session.active_stock = 0
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "deck_sync",
+                            "passives": dict(session.passives),
+                            "active_card": session.active_card,
+                            "active_stock": session.active_stock,
+                        }
+                    ),
+                    droppable=False,
+                )
+                return conn_player_id
+            card_id = session.active_card
+            self._consume_active_stock(session)
             if is_police:
                 room.police_last_cast_at = now
             else:

@@ -61,6 +61,12 @@ def test_arena_ws_two_player_spectator_and_screen(tmp_path: Path) -> None:
             ws_c.send_json({"type": "join", "player_id": "p_carol", "nickname": "Carol", "role_pref": "auto"})
             assert _recv_until_type(ws_c, {"joined"})["nickname"] == "Carol"
 
+            # Bob equips a consumable banana_peel from starter 40 coins before queueing
+            ws_b.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            b_shop = _recv_until_type(ws_b, {"shop_result"})
+            assert b_shop["ok"] is True
+            assert b_shop["active_stock"] == 1
+
             ws_a.send_json({"type": "queue", "role_pref": "police"})
             ws_b.send_json({"type": "queue", "role_pref": "thief"})
 
@@ -92,6 +98,8 @@ def test_arena_ws_two_player_spectator_and_screen(tmp_path: Path) -> None:
             chaos_a = _recv_until_type(ws_a, {"chaos_event"})
             chaos_c = _recv_until_type(ws_c, {"chaos_event"})
             assert chaos_a["card_id"] == "banana_peel"
+            assert chaos_a["caster_active_stock"] == 0
+            assert chaos_a["caster_active_card"] is None
             assert chaos_c["card_id"] == "banana_peel"
 
 
@@ -321,26 +329,28 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             _recv_until_type(ws_b, {"match_found"})
             assert m_a["active_stock"] == 2
 
-            # Combo-first cast (use_stock=False) preserves active_stock == 2
-            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": False})
+            # Casting ALWAYS consumes 1 stock (2 -> 1)
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ch1 = _recv_until_type(ws_a, {"chaos_event"})
-            assert ch1["caster_active_stock"] == 2
+            assert ch1["caster_active_card"] == "faulty_key"
+            assert ch1["caster_active_stock"] == 1
 
-            # Immediate use_stock=True within 2s cooldown is rejected via deck_sync with stock still 2
-            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": True})
+            # Immediate 2nd cast within 5.5s cooldown is rejected via deck_sync (stock remains 1)
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ds = _recv_until_type(ws_a, {"deck_sync"})
-            assert ds["active_stock"] == 2
+            assert ds["active_card"] == "faulty_key"
+            assert ds["active_stock"] == 1
 
-            # End match, pick faulty_key in draft -> increments stock from 2 to 3
+            # End match, pick faulty_key in draft -> increments stock from 1 to 2
             ws_b.send_json({"type": "quit_match"})
             _recv_until_type(ws_a, {"match_end"})
             _recv_until_type(ws_b, {"match_end"})
             ws_a.send_json({"type": "draft_pick", "card_id": "faulty_key"})
             dc = _recv_until_type(ws_a, {"draft_confirmed"})
             assert dc["active_card"] == "faulty_key"
-            assert dc["active_stock"] == 3
+            assert dc["active_stock"] == 2
 
-            # Start fresh match -> use_stock=True consumes 1 stock (3 -> 2)
+            # Match 2 -> cast consumes 1 stock (2 -> 1)
             ws_b.send_json({"type": "draft_pick", "card_id": "skip"})
             _recv_until_type(ws_b, {"draft_confirmed"})
             ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
@@ -348,8 +358,71 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_stk_a"})
             m2_a = _recv_until_type(ws_a, {"match_found"})
             _recv_until_type(ws_b, {"match_found"})
-            assert m2_a["active_stock"] == 3
+            assert m2_a["active_stock"] == 2
 
-            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key", "use_stock": True})
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ch2 = _recv_until_type(ws_a, {"chaos_event"})
-            assert ch2["caster_active_stock"] == 2
+            assert ch2["caster_active_card"] == "faulty_key"
+            assert ch2["caster_active_stock"] == 1
+
+            # Match 3 -> final cast brings stock to 0 and clears active_card to None
+            ws_b.send_json({"type": "quit_match"})
+            _recv_until_type(ws_a, {"match_end"})
+            _recv_until_type(ws_b, {"match_end"})
+            ws_a.send_json({"type": "draft_pick", "card_id": "skip"})
+            _recv_until_type(ws_a, {"draft_confirmed"})
+            ws_b.send_json({"type": "draft_pick", "card_id": "skip"})
+            _recv_until_type(ws_b, {"draft_confirmed"})
+
+            ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_stk_a"})
+            m3_a = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+            assert m3_a["active_stock"] == 1
+
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
+            ch3 = _recv_until_type(ws_a, {"chaos_event"})
+            assert ch3["caster_active_stock"] == 0
+            assert ch3["caster_active_card"] is None
+
+            # Subsequent cast with 0 stock is rejected cleanly via deck_sync
+            ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
+            ds_empty = _recv_until_type(ws_a, {"deck_sync"})
+            assert ds_empty["active_card"] is None
+            assert ds_empty["active_stock"] == 0
+
+
+def test_arena_bot_consumes_active_stock_and_obeys_cooldown() -> None:
+    from web.server.arena_hub import BotProfile, MatchRoom, PlayerSession
+
+    hub = ArenaHub()
+    bot = BotProfile(bot_id="bot_1", nickname="BotOne", skill_cps=10.0, typo_rate=0.0)
+    sess = PlayerSession(player_id="bot_1", nickname="BotOne", is_bot=True, bot_enabled=True, active_card="banana_peel", active_stock=2)
+    room = MatchRoom(room_id="r_test", police_id="bot_1", thief_id="ghost_t", police_name="BotOne", thief_name="Ghost", started_at=10.0)
+
+    class _AlwaysCastRng:
+        def random(self) -> float:
+            return 0.0
+
+        def choice(self, seq):
+            return seq[0]
+
+    hub._bot_rng = _AlwaysCastRng()  # type: ignore[assignment]
+
+    # At t=16.0 (>=5.0s after start), bot casts once: stock 2 -> 1
+    hub._advance_bot_in_room(room, sess, bot, is_police=True, now=16.0)
+    assert sess.active_stock == 1
+    assert sess.active_card == "banana_peel"
+    assert room.chaos_count == 1
+
+    # Within BOT_CAST_COOLDOWN_SEC (t=18.0), bot cannot cast again
+    hub._advance_bot_in_room(room, sess, bot, is_police=True, now=18.0)
+    assert sess.active_stock == 1
+    assert room.chaos_count == 1
+
+    # After cooldown (t=24.0), bot casts last stack -> stock 0 & slot cleared
+    hub._advance_bot_in_room(room, sess, bot, is_police=True, now=24.0)
+    assert sess.active_stock == 0
+    assert sess.active_card is None
+    assert room.chaos_count == 2

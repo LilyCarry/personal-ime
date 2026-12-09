@@ -18,6 +18,106 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / "config"
 
+SHOP_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "megaphone",
+        "name": "全服大喇叭",
+        "category": "social",
+        "cost": 20,
+        "desc": "向全大厅与大屏发送一条置顶喊话（限28字）",
+    },
+    {
+        "id": "place_bounty",
+        "name": "悬赏通缉令",
+        "category": "social",
+        "cost": 30,
+        "reward": 40,
+        "desc": "给指定对手挂上 +40 金币赏金，击败 TA 即可领走",
+    },
+    {
+        "id": "buff_rocket",
+        "name": "起跑火箭",
+        "category": "buff",
+        "buff_key": "start_rocket",
+        "cost": 25,
+        "desc": "下局开跑直接抢先 +5m",
+    },
+    {
+        "id": "buff_full_charge",
+        "name": "开局满充能",
+        "category": "buff",
+        "buff_key": "full_charge",
+        "cost": 25,
+        "desc": "下局进场直接满连击，0秒放主动卡",
+    },
+    {
+        "id": "buff_shield",
+        "name": "首击免疫盾",
+        "category": "buff",
+        "buff_key": "first_shield",
+        "cost": 30,
+        "desc": "下局自动挡下对手第一次干扰卡",
+    },
+    {
+        "id": "buy_banana_peel",
+        "name": "直购·香蕉皮",
+        "category": "card",
+        "card_id": "banana_peel",
+        "cost": 35,
+        "desc": "立刻装备香蕉皮（强控4s+击退2m）",
+    },
+    {
+        "id": "buy_faulty_key",
+        "name": "直购·坏键盘",
+        "category": "card",
+        "card_id": "faulty_key",
+        "cost": 35,
+        "desc": "立刻装备坏键盘（先点红键不算数）",
+    },
+    {
+        "id": "buy_key_swap",
+        "name": "直购·5组互换",
+        "category": "card",
+        "card_id": "key_swap",
+        "cost": 40,
+        "desc": "立刻装备双键互换（打乱5组6s）",
+    },
+    {
+        "id": "buy_dialect_drop",
+        "name": "直购·方言空投",
+        "category": "card",
+        "card_id": "dialect_drop",
+        "cost": 40,
+        "desc": "立刻装备方言空投（怪句+减速5s）",
+    },
+    {
+        "id": "buy_ai_instant_word",
+        "name": "直购·AI秒词",
+        "category": "card",
+        "card_id": "ai_instant_word",
+        "cost": 50,
+        "desc": "立刻装备AI秒词（瞬秒2词+冲刺11m）",
+    },
+    {
+        "id": "buy_blackout_caps",
+        "name": "直购·关灯无刻",
+        "category": "card",
+        "card_id": "blackout_caps",
+        "cost": 55,
+        "desc": "立刻装备关灯无刻（全黑无边框5.5s）",
+    },
+    {
+        "id": "buy_shared_fever",
+        "name": "直购·全场无双",
+        "category": "card",
+        "card_id": "shared_fever",
+        "cost": 55,
+        "desc": "立刻装备全场无双（爆发递减控速）",
+    },
+]
+
+SHOP_BY_ID: dict[str, dict[str, Any]] = {str(item["id"]): item for item in SHOP_CATALOG}
+
 _FALLBACK_RULES: dict[str, Any] = {
     "match": {
         "round_duration_sec": 60,
@@ -264,6 +364,10 @@ class PlayerSession:
     queued_challenger_id: str | None = None
     is_bot: bool = False
     bot_enabled: bool = False
+    coins: int = 40
+    bounty_coins: int = 0
+    next_match_buffs: list[str] = field(default_factory=list)
+    last_megaphone_at: float = 0.0
 
 
 @dataclass
@@ -306,6 +410,8 @@ class MatchRoom:
     shared_fever_started_at: float = 0.0
     fever_tick_police_m: float = 0.0
     fever_tick_thief_m: float = 0.0
+    police_shield: bool = False
+    thief_shield: bool = False
     spectators: set[str] = field(default_factory=set)
     challenger_queue: list[str] = field(default_factory=list)
     finished: bool = False
@@ -357,6 +463,7 @@ class ArenaHub:
         self.rooms: dict[str, MatchRoom] = {}
         self.match_queue: list[str] = []
         self.screens: dict[str, ScreenClient] = {}
+        self.announcements: deque[dict[str, Any]] = deque(maxlen=15)
 
         self._tick_task: asyncio.Task[None] | None = None
         self._running = False
@@ -518,6 +625,8 @@ class ArenaHub:
                     "player_id": p.player_id,
                     "nickname": p.nickname,
                     "score": p.score,
+                    "coins": p.coins,
+                    "bounty_coins": p.bounty_coins,
                     "wins": p.wins,
                     "losses": p.losses,
                     "win_streak": p.win_streak,
@@ -621,6 +730,7 @@ class ArenaHub:
                 "pairs": pairs,
                 "featured": featured_payload,
                 "superlatives": self.superlatives,
+                "announcements": list(self.announcements)[-5:],
                 "leaderboard": self._build_leaderboard(10),
             }
         )
@@ -667,12 +777,36 @@ class ArenaHub:
             police_pos=0.0,
             thief_pos=self.initial_gap_meters,
         )
+        # Apply and consume one-shot next-match shop buffs (thief rocket first so police cap is consistent)
+        if thief is not None and "start_rocket" in thief.next_match_buffs:
+            thief.next_match_buffs.remove("start_rocket")
+            room.thief_pos = min(room.track_length - 5.0, room.thief_pos + 5.0)
+        if police is not None and "start_rocket" in police.next_match_buffs:
+            police.next_match_buffs.remove("start_rocket")
+            room.police_pos = min(room.thief_pos - 2.0, room.police_pos + 5.0)
+
+        p_full_charge = False
+        t_full_charge = False
+        if police is not None and "full_charge" in police.next_match_buffs:
+            police.next_match_buffs.remove("full_charge")
+            p_full_charge = True
+        if thief is not None and "full_charge" in thief.next_match_buffs:
+            thief.next_match_buffs.remove("full_charge")
+            t_full_charge = True
+
+        if police is not None and "first_shield" in police.next_match_buffs:
+            police.next_match_buffs.remove("first_shield")
+            room.police_shield = True
+        if thief is not None and "first_shield" in thief.next_match_buffs:
+            thief.next_match_buffs.remove("first_shield")
+            room.thief_shield = True
+
         self.rooms[room_id] = room
         self.peak_rooms = max(self.peak_rooms, len(self.rooms))
 
-        for role, sess, opp_name, is_ghost in (
-            ("police", police, t_name, room.thief_is_ghost),
-            ("thief", thief, p_name, room.police_is_ghost),
+        for role, sess, opp_name, is_ghost, full_charge, has_shield in (
+            ("police", police, t_name, room.thief_is_ghost, p_full_charge, room.police_shield),
+            ("thief", thief, p_name, room.police_is_ghost, t_full_charge, room.thief_shield),
         ):
             if sess is None:
                 continue
@@ -693,6 +827,8 @@ class ArenaHub:
                     "track_length": room.track_length,
                     "police_pos": room.police_pos,
                     "thief_pos": room.thief_pos,
+                    "start_full_charge": full_charge,
+                    "has_first_shield": has_shield,
                 }
             )
             self._enqueue(sess, payload, droppable=False)
@@ -804,6 +940,15 @@ class ArenaHub:
         t_sess = None if room.thief_is_ghost else self.players.get(room.thief_id)
 
         first_challenger = room.challenger_queue[0] if room.challenger_queue else None
+        winner_sess = p_sess if winner_role == "police" else t_sess
+        loser_sess = t_sess if winner_role == "police" else p_sess
+        claimed_bounty = 0
+        bounty_loser_name = ""
+        if winner_sess is not None and loser_sess is not None and loser_sess.bounty_coins > 0:
+            claimed_bounty = loser_sess.bounty_coins
+            bounty_loser_name = loser_sess.nickname
+            loser_sess.bounty_coins = 0
+            winner_sess.coins += claimed_bounty
 
         for role, sess in (("police", p_sess), ("thief", t_sess)):
             if sess is None:
@@ -814,6 +959,7 @@ class ArenaHub:
                 sess.win_streak += 1
                 sess.lose_streak = 0
                 sess.score += 25 + min(15, sess.win_streak * 3)
+                sess.coins += 35
                 if sess.win_streak >= self.bounty_win_streak:
                     cur_bounty = self.superlatives.get("bounty_streak")
                     if cur_bounty is None or sess.win_streak >= cur_bounty["streak"]:
@@ -828,6 +974,7 @@ class ArenaHub:
                 sess.lose_streak += 1
                 sess.win_streak = 0
                 sess.score = max(0, sess.score - 5)
+                sess.coins += 20
 
             rank_idx, total_players = self._player_rank(sess.player_id)
             in_bottom_half = rank_idx > (total_players * 0.5)
@@ -867,6 +1014,10 @@ class ArenaHub:
                     "police_pos": round(room.police_pos, 2),
                     "thief_pos": round(room.thief_pos, 2),
                     "score": sess.score,
+                    "coins": sess.coins,
+                    "bounty_coins": sess.bounty_coins,
+                    "bounty_claimed": claimed_bounty if won else 0,
+                    "next_match_buffs": list(sess.next_match_buffs),
                     "rank": rank_idx,
                     "win_streak": sess.win_streak,
                     "pool": pool_name,
@@ -893,6 +1044,39 @@ class ArenaHub:
                 self._enqueue(spec_sess, spec_end_msg, droppable=False)
         room.spectators.clear()
 
+        if claimed_bounty > 0 and winner_sess is not None:
+            self._broadcast_announcement(
+                "bounty_claimed",
+                winner_sess.nickname or "匿名同学",
+                f"{winner_sess.nickname} 击败 {bounty_loser_name} 领走 {claimed_bounty} 金币悬赏!",
+                extra={"winner_id": winner_sess.player_id, "claimed": claimed_bounty},
+            )
+
+    def _broadcast_announcement(
+        self,
+        kind: str,
+        sender: str,
+        text: str,
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        item: dict[str, Any] = {
+            "type": "global_announcement",
+            "kind": kind,
+            "sender": sender,
+            "text": text,
+            "ts": round(time.time(), 2),
+        }
+        if extra:
+            item.update(extra)
+        self.announcements.append(item)
+        raw = _json_dumps(item)
+        for sess in list(self.players.values()):
+            if sess.ws is not None:
+                self._enqueue(sess, raw, droppable=False)
+        for screen in list(self.screens.values()):
+            self._enqueue(screen, raw, droppable=False)
+
     def _apply_draft_pick(
         self,
         session: PlayerSession,
@@ -902,6 +1086,7 @@ class ArenaHub:
     ) -> None:
         if card_id == "skip":
             session.score += self.skip_draft_bonus
+            session.coins += 25
         else:
             card = self.cards_by_id.get(card_id)
             if card is not None:
@@ -984,6 +1169,7 @@ class ArenaHub:
         # Keep active card equipped so players can recharge & recast in longer 60s chase
         room.chaos_count += 1
         caster_role = "police" if is_police else "thief"
+        blocked_by_shield = False
 
         if card_id == "ai_instant_word":
             if is_police:
@@ -1001,23 +1187,30 @@ class ArenaHub:
             else:
                 room.thief_pos = min(room.track_length, room.thief_pos + 3.0)
         else:
-            durations = {
-                "banana_peel": 4.0,
-                "faulty_key": 6.0,
-                "key_swap": 6.0,
-                "dialect_drop": 5.0,
-                "blackout_caps": 5.5,
-            }
-            duration = durations.get(card_id, 5.0)
-            debuff_obj = {"id": card_id, "until": now + duration}
-            if is_police:
-                room.thief_debuff = debuff_obj
-                if card_id == "banana_peel":
-                    room.thief_pos = max(room.police_pos + 0.5, room.thief_pos - 2.0)
+            if is_police and room.thief_shield:
+                room.thief_shield = False
+                blocked_by_shield = True
+            elif not is_police and room.police_shield:
+                room.police_shield = False
+                blocked_by_shield = True
             else:
-                room.police_debuff = debuff_obj
-                if card_id == "banana_peel":
-                    room.police_pos = max(0.0, room.police_pos - 2.0)
+                durations = {
+                    "banana_peel": 4.0,
+                    "faulty_key": 6.0,
+                    "key_swap": 6.0,
+                    "dialect_drop": 5.0,
+                    "blackout_caps": 5.5,
+                }
+                duration = durations.get(card_id, 5.0)
+                debuff_obj = {"id": card_id, "until": now + duration}
+                if is_police:
+                    room.thief_debuff = debuff_obj
+                    if card_id == "banana_peel":
+                        room.thief_pos = max(room.police_pos + 0.5, room.thief_pos - 2.0)
+                else:
+                    room.police_debuff = debuff_obj
+                    if card_id == "banana_peel":
+                        room.police_pos = max(0.0, room.police_pos - 2.0)
 
         chaos_msg = _json_dumps(
             {
@@ -1025,6 +1218,7 @@ class ArenaHub:
                 "room_id": room.room_id,
                 "by": "police" if is_police else "thief",
                 "card_id": card_id,
+                "blocked_by_shield": blocked_by_shield,
             }
         )
         for target_id in (room.police_id, room.thief_id, *room.spectators):
@@ -1329,6 +1523,9 @@ class ArenaHub:
                             "nickname": session.nickname,
                             "role_pref": session.role_pref,
                             "score": session.score,
+                            "coins": session.coins,
+                            "bounty_coins": session.bounty_coins,
+                            "next_match_buffs": list(session.next_match_buffs),
                             "wins": session.wins,
                             "losses": session.losses,
                             "win_streak": session.win_streak,
@@ -1658,12 +1855,136 @@ class ArenaHub:
                         "passives": session.passives,
                         "active_card": session.active_card,
                         "score": session.score,
+                        "coins": session.coins,
+                        "bounty_coins": session.bounty_coins,
+                        "next_match_buffs": list(session.next_match_buffs),
                     }
                 ),
                 droppable=False,
             )
             self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
             self._emit_incoming_challenge(session)
+            return conn_player_id
+
+        if mtype == "shop_buy":
+            item_id = str(msg.get("item_id", "")).strip()
+            item = SHOP_BY_ID.get(item_id)
+            if item is None:
+                self._enqueue(
+                    session,
+                    _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "message": "商品不存在"}),
+                    droppable=False,
+                )
+                return conn_player_id
+
+            cost = int(item["cost"])
+            if session.coins < cost:
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "shop_result",
+                            "ok": False,
+                            "item_id": item_id,
+                            "coins": session.coins,
+                            "message": f"金币不足（需要 {cost}，当前 {session.coins}）",
+                        }
+                    ),
+                    droppable=False,
+                )
+                return conn_player_id
+
+            cat = item["category"]
+            result_msg = ""
+            pending_broadcast: tuple[str, str, str, dict[str, Any] | None, bool] | None = None
+
+            if item_id == "megaphone":
+                clean_text = str(msg.get("text", "")).strip()[:28]
+                if not clean_text:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "请输入大喇叭喊话内容"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                if (now - session.last_megaphone_at) < 3.0:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "大喇叭冷却中，3秒后再发"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                session.coins -= cost
+                session.last_megaphone_at = now
+                sender_name = session.nickname or "匿名同学"
+                pending_broadcast = ("megaphone", sender_name, clean_text, None, False)
+                result_msg = "全服大喇叭已发射!"
+
+            elif item_id == "place_bounty":
+                target_id = str(msg.get("target_id", "")).strip()
+                target = self.players.get(target_id)
+                if target is None or not target.nickname or target_id == session.player_id:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "请选择一位榜单上的其他对手"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                reward = int(item.get("reward", 40))
+                session.coins -= cost
+                target.bounty_coins += reward
+                sender_name = session.nickname or "匿名同学"
+                pending_broadcast = (
+                    "bounty",
+                    sender_name,
+                    f"{sender_name} 悬赏 +{reward} 金币通缉 {target.nickname}（当前赏金 {target.bounty_coins}）",
+                    {"target_id": target_id, "bounty_coins": target.bounty_coins},
+                    True,
+                )
+                result_msg = f"已为 {target.nickname} 挂上 +{reward} 金币悬赏!"
+
+            elif cat == "buff":
+                buff_key = str(item["buff_key"])
+                if buff_key in session.next_match_buffs:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": f"[{item['name']}] 已在备战队列中"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                session.coins -= cost
+                session.next_match_buffs.append(buff_key)
+                result_msg = f"已购入下局加成 [{item['name']}]"
+
+            elif cat == "card":
+                session.coins -= cost
+                session.active_card = str(item["card_id"])
+                result_msg = f"已直购并装备 [{item['name']}]"
+
+            self._enqueue(
+                session,
+                _json_dumps(
+                    {
+                        "type": "shop_result",
+                        "ok": True,
+                        "item_id": item_id,
+                        "coins": session.coins,
+                        "bounty_coins": session.bounty_coins,
+                        "active_card": session.active_card,
+                        "next_match_buffs": list(session.next_match_buffs),
+                        "message": result_msg,
+                    }
+                ),
+                droppable=False,
+            )
+            if pending_broadcast is not None:
+                kind, s_name, txt, extra, push_lobby = pending_broadcast
+                self._broadcast_announcement(kind, s_name, txt, extra=extra)
+                if push_lobby:
+                    lobby_json = self._build_lobby_snapshot_json()
+                    for sess in list(self.players.values()):
+                        if sess.ws is not None and sess.status in ("idle", "matching"):
+                            self._enqueue(sess, lobby_json, droppable=True)
             return conn_player_id
 
         return conn_player_id
@@ -1873,6 +2194,10 @@ class ArenaHub:
                     sess.status = "idle"
         if "score" in updates and updates["score"] is not None:
             sess.score = max(0, int(updates["score"]))
+        if "coins" in updates and updates["coins"] is not None:
+            sess.coins = max(0, int(updates["coins"]))
+        if "bounty_coins" in updates and updates["bounty_coins"] is not None:
+            sess.bounty_coins = max(0, int(updates["bounty_coins"]))
         return self._bot_to_dict(bot)
 
     def delete_bot(self, bot_id: str) -> bool:
@@ -1930,6 +2255,10 @@ class ArenaHub:
                     self.bots[player_id].nickname = clean
         if "score" in updates and updates["score"] is not None:
             sess.score = max(0, int(updates["score"]))
+        if "coins" in updates and updates["coins"] is not None:
+            sess.coins = max(0, int(updates["coins"]))
+        if "bounty_coins" in updates and updates["bounty_coins"] is not None:
+            sess.bounty_coins = max(0, int(updates["bounty_coins"]))
         if "wins" in updates and updates["wins"] is not None:
             sess.wins = max(0, int(updates["wins"]))
         if "losses" in updates and updates["losses"] is not None:
@@ -1994,6 +2323,9 @@ class ArenaHub:
                 removed += 1
             else:
                 sess.score = 100
+                sess.coins = 40
+                sess.bounty_coins = 0
+                sess.next_match_buffs.clear()
                 sess.wins = 0
                 sess.losses = 0
                 sess.win_streak = 0

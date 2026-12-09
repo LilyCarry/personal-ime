@@ -109,6 +109,9 @@ function defaultProfile() {
     winStreak: 0,
     loseStreak: 0,
     score: 100,
+    coins: 40,
+    bountyCoins: 0,
+    nextMatchBuffs: [],
     rank: 0,
     slots: {
       passives: [null, null, null, null],
@@ -193,6 +196,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
   const rulesCfg = publicCfgRes.rules;
   const cardsList = Array.isArray(publicCfgRes.cards) ? publicCfgRes.cards : [];
+  const shopCatalog = Array.isArray(publicCfgRes.shop) ? publicCfgRes.shop : [];
   const cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
   const mapAdapter = createMapAdapter(mapCfg, themeCfg);
   const profile = loadProfile();
@@ -200,6 +204,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   // DOM Elements
   const wxBanner = document.getElementById('wx-banner');
   const btnWxClose = document.getElementById('btn-wx-close');
+  const globalTicker = document.getElementById('global-ticker');
+  const tickerTag = document.getElementById('ticker-tag');
+  const tickerText = document.getElementById('ticker-text');
   const onlinePill = document.getElementById('online-pill');
   const wsStatusPill = document.getElementById('ws-status-pill');
   const views = {
@@ -219,8 +226,21 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   const btnQuickPlay = document.getElementById('btn-quick-play');
   const btnOpenGuide = document.getElementById('btn-open-guide');
   const btnResetDeck = document.getElementById('btn-reset-deck');
+  const myCoinPill = document.getElementById('my-coin-pill');
+  const btnOpenShop = document.getElementById('btn-open-shop');
   const lobbyDeckPills = document.getElementById('lobby-deck-pills');
   const lobbyBoardList = document.getElementById('lobby-board-list');
+
+  // Shop Modal DOM
+  const modalShop = document.getElementById('modal-shop');
+  const btnCloseShop = document.getElementById('btn-close-shop');
+  const shopBalance = document.getElementById('shop-balance');
+  const shopFeedback = document.getElementById('shop-feedback');
+  const shopMegaphoneInput = document.getElementById('shop-megaphone-input');
+  const btnSendMegaphone = document.getElementById('btn-send-megaphone');
+  const shopBountySelect = document.getElementById('shop-bounty-select');
+  const btnPlaceBounty = document.getElementById('btn-place-bounty');
+  const shopItemsGrid = document.getElementById('shop-items-grid');
 
   // Matching DOM
   const matchingBadge = document.getElementById('matching-badge');
@@ -538,7 +558,20 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   // ------------------------------------------------------------------
   // 大厅：必填昵称、阵营偏好、卡槽展示、实时服务器风云榜
   // ------------------------------------------------------------------
+  const BUFF_LABELS = {
+    start_rocket: '火箭+5m',
+    full_charge: '满充能',
+    first_shield: '免疫盾'
+  };
+
+  function updateCoinDisplay() {
+    const c = Math.max(0, Number(profile.coins ?? 0));
+    myCoinPill.textContent = `金币 ${c}`;
+    shopBalance.textContent = `金币 ${c}`;
+  }
+
   function renderLobbyDeck() {
+    updateCoinDisplay();
     lobbyDeckPills.innerHTML = '';
     profile.slots.passives.forEach((slot, idx) => {
       const sp = document.createElement('span');
@@ -559,6 +592,13 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       act.textContent = '主动位';
     }
     lobbyDeckPills.appendChild(act);
+
+    (profile.nextMatchBuffs || []).forEach((bk) => {
+      const b = document.createElement('span');
+      b.className = 'deck-pill is-buff-slot';
+      b.textContent = BUFF_LABELS[bk] || bk;
+      lobbyDeckPills.appendChild(b);
+    });
   }
 
   function updateRankBadge() {
@@ -640,7 +680,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   function renderLeaderboard(force = false) {
     const entries = wsState.leaderboard || [];
     const sig = entries
-      .map((p) => `${p.player_id}:${p.rank}:${p.score}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
+      .map((p) => `${p.player_id}:${p.rank}:${p.score}:${p.bounty_coins || 0}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
       .join('|');
     if (!force && sig === lastBoardSignature) return;
     lastBoardSignature = sig;
@@ -661,6 +701,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       const isOffline = p.status === 'offline';
       const aiBadge = p.is_bot ? '<span class="ai-bot-tag">AI</span>' : '';
       const selfBadge = isSelf ? '<span class="ai-bot-tag">我</span>' : '';
+      const bountyBadge = Number(p.bounty_coins || 0) > 0
+        ? `<span class="bounty-tag">悬赏+${p.bounty_coins}</span>`
+        : '';
 
       let actionLabel = '空闲 · 约战';
       let actionCls = 'is-idle';
@@ -681,7 +724,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         <div class="board-row-left">
           <span class="rank-num${rankCls}">#${p.rank}</span>
           <div class="player-meta">
-            <span class="player-name">${escapeHtml(p.nickname)}${aiBadge}${selfBadge} · ${subParts.join(' · ')}</span>
+            <span class="player-name">${escapeHtml(p.nickname)}${aiBadge}${selfBadge}${bountyBadge} · ${subParts.join(' · ')}</span>
           </div>
         </div>
         <span class="status-action-btn ${actionCls}">${actionLabel}</span>
@@ -1224,7 +1267,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.combo = 0;
     match.hits = 0;
     match.misses = 0;
-    match.charge = 2;
+    match.charge = msg.start_full_charge ? match.maxCharge : 2;
     match.shieldCharges = shieldMax;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
@@ -1244,7 +1287,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     matchVsLabel.textContent = (myRole === 'police' ? '追击 ' : '甩开 ') + oppName;
     matchComboEl.textContent = '0';
     matchAccEl.textContent = '100%';
-    matchToast.textContent = '冲过黑白格终点即逃脱!';
+    matchToast.textContent = msg.has_first_shield ? '首击免疫盾就绪，冲过黑白格终点!' : '冲过黑白格终点即逃脱!';
     matchResultBanner.classList.add('is-hidden');
     matchAutoFill.style.width = '0%';
     matchAutoText.textContent = getPassiveLv('auto_complete') > 0 ? '极速读条补全就绪' : '读条补全(抽卡解锁)';
@@ -1261,6 +1304,14 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       match.feverUntil = now + 5500;
       matchToast.textContent = isMine ? '全场无双 5.5s! 爆发递减控速' : `${match.oppName} 开启全场无双!`;
       renderKeyboardVisuals();
+      return;
+    }
+    if (msg.blocked_by_shield) {
+      if (isMine) {
+        matchToast.textContent = '对手有首击免疫盾，本次干扰被挡下!';
+      } else {
+        matchToast.textContent = '首击免疫盾替你挡下一次干扰!';
+      }
       return;
     }
     if (isMine) {
@@ -1619,8 +1670,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     draftState.pickedIdx = -2;
     sendWs({ type: 'draft_pick', card_id: 'skip' });
     Array.from(draftCardGrid.children).forEach((el) => el.classList.add('is-dimmed'));
-    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score || 15;
-    draftStatusText.textContent = `已跳过抽卡（+${bonus} 积分）`;
+    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score || 20;
+    draftStatusText.textContent = `已跳过抽卡（+${bonus} 积分 / +25 金币）`;
   });
 
   btnDraftRematch.addEventListener('click', startQuickMatchmaking);
@@ -1684,6 +1735,115 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   });
 
   // ------------------------------------------------------------------
+  // 金币商城与全服飘条
+  // ------------------------------------------------------------------
+  let tickerTimerId = null;
+  function showGlobalAnnouncement(msg) {
+    if (!msg || !msg.text) return;
+    if (tickerTimerId) {
+      clearTimeout(tickerTimerId);
+      tickerTimerId = null;
+    }
+    globalTicker.classList.remove('is-hidden', 'is-bounty', 'is-claimed', 'is-megaphone');
+    if (msg.kind === 'bounty') {
+      globalTicker.classList.add('is-bounty');
+      tickerTag.textContent = '悬赏通缉';
+      tickerText.textContent = msg.text;
+    } else if (msg.kind === 'bounty_claimed') {
+      globalTicker.classList.add('is-claimed');
+      tickerTag.textContent = '赏金兑现';
+      tickerText.textContent = msg.text;
+    } else {
+      globalTicker.classList.add('is-megaphone');
+      tickerTag.textContent = '大喇叭';
+      tickerText.textContent = `${msg.sender || '同学'}: ${msg.text}`;
+    }
+    tickerTimerId = setTimeout(() => {
+      globalTicker.classList.add('is-hidden');
+    }, 5500);
+  }
+
+  function renderShopModal() {
+    updateCoinDisplay();
+    const myCoins = Number(profile.coins ?? 0);
+
+    const others = (wsState.leaderboard || []).filter((p) => p.player_id !== profile.playerId && p.nickname);
+    const prevVal = shopBountySelect.value;
+    shopBountySelect.innerHTML = '';
+    if (!others.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无其他榜单对手';
+      shopBountySelect.appendChild(opt);
+      btnPlaceBounty.disabled = true;
+    } else {
+      others.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.player_id;
+        const bText = Number(p.bounty_coins || 0) > 0 ? ` · 赏金${p.bounty_coins}` : '';
+        opt.textContent = `#${p.rank} ${p.nickname}${bText}`;
+        shopBountySelect.appendChild(opt);
+      });
+      if (prevVal && others.some((o) => o.player_id === prevVal)) {
+        shopBountySelect.value = prevVal;
+      }
+      btnPlaceBounty.disabled = myCoins < 30;
+    }
+    btnSendMegaphone.disabled = myCoins < 20;
+
+    shopItemsGrid.innerHTML = '';
+    shopCatalog
+      .filter((item) => item.category === 'buff' || item.category === 'card')
+      .forEach((item) => {
+        const card = document.createElement('div');
+        card.className = 'shop-card';
+        const isBuffOwned = item.category === 'buff' && (profile.nextMatchBuffs || []).includes(item.buff_key);
+        const isCardEquipped = item.category === 'card' && profile.slots.active?.id === item.card_id;
+        const btnLabel = isBuffOwned
+          ? '已备战'
+          : (isCardEquipped ? '已装备' : `购买 ${item.cost}金`);
+        const disabled = isBuffOwned || myCoins < item.cost;
+        card.innerHTML = `
+          <div>
+            <div class="shop-card-name">${escapeHtml(item.name)}</div>
+            <div class="shop-card-desc">${escapeHtml(item.desc)}</div>
+          </div>
+          <button type="button" class="shop-buy-btn" ${disabled ? 'disabled' : ''}>${btnLabel}</button>
+        `;
+        card.querySelector('button').addEventListener('click', () => {
+          if (!ensureNickname()) return;
+          sendWs({ type: 'shop_buy', item_id: item.id });
+        });
+        shopItemsGrid.appendChild(card);
+      });
+  }
+
+  btnOpenShop.addEventListener('click', () => {
+    shopFeedback.classList.add('is-hidden');
+    renderShopModal();
+    modalShop.classList.remove('is-hidden');
+  });
+  btnCloseShop.addEventListener('click', () => {
+    modalShop.classList.add('is-hidden');
+  });
+  btnSendMegaphone.addEventListener('click', () => {
+    if (!ensureNickname()) return;
+    const text = shopMegaphoneInput.value.trim();
+    if (!text) {
+      shopFeedback.textContent = '请先输入大喇叭喊话内容';
+      shopFeedback.className = 'shop-feedback is-error';
+      return;
+    }
+    sendWs({ type: 'shop_buy', item_id: 'megaphone', text });
+  });
+  btnPlaceBounty.addEventListener('click', () => {
+    if (!ensureNickname()) return;
+    const targetId = shopBountySelect.value;
+    if (!targetId) return;
+    sendWs({ type: 'shop_buy', item_id: 'place_bounty', target_id: targetId });
+  });
+
+  // ------------------------------------------------------------------
   // 服务端消息分发中心
   // ------------------------------------------------------------------
   function handleServerMessage(msg) {
@@ -1693,6 +1853,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     switch (msg.type) {
       case 'joined':
         profile.score = Number(msg.score ?? profile.score);
+        profile.coins = Number(msg.coins ?? profile.coins);
+        profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
+        profile.nextMatchBuffs = Array.isArray(msg.next_match_buffs) ? msg.next_match_buffs : [];
         profile.wins = Number(msg.wins ?? profile.wins);
         profile.losses = Number(msg.losses ?? profile.losses);
         profile.winStreak = Number(msg.win_streak ?? profile.winStreak);
@@ -1712,6 +1875,27 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         wsState.rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
         updateWsBadges();
         renderLeaderboard(false);
+        if (!modalShop.classList.contains('is-hidden')) renderShopModal();
+        break;
+
+      case 'global_announcement':
+        showGlobalAnnouncement(msg);
+        break;
+
+      case 'shop_result':
+        if (typeof msg.coins === 'number') profile.coins = msg.coins;
+        if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
+        if ('active_card' in msg) {
+          profile.slots.active = msg.active_card ? { id: msg.active_card, lv: 1 } : null;
+        }
+        saveProfile(profile);
+        renderLobbyDeck();
+        if (msg.ok && msg.item_id === 'megaphone') {
+          shopMegaphoneInput.value = '';
+        }
+        shopFeedback.textContent = msg.message || (msg.ok ? '购买成功' : '操作失败');
+        shopFeedback.className = 'shop-feedback' + (msg.ok ? '' : ' is-error');
+        renderShopModal();
         break;
 
       case 'match_found':
@@ -1792,23 +1976,29 @@ function metersToS(meters, trackLen, finishS = 0.94) {
           profile.winStreak = 0;
         }
         profile.score = Number(msg.score ?? profile.score);
+        profile.coins = Number(msg.coins ?? profile.coins);
+        profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
+        if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
         profile.rank = Number(msg.rank ?? profile.rank);
         saveProfile(profile);
         updateRankBadge();
+        updateCoinDisplay();
 
         if (msg.reason === 'forfeit') {
           showView('lobby');
           break;
         }
-        matchResultBanner.textContent = msg.reason === 'caught'
-          ? (msg.won ? '抓捕成功！' : '被警察追上了')
-          : (msg.won ? '成功逃脱！' : '小偷溜走了');
+        matchResultBanner.textContent =
+          (msg.reason === 'caught' ? (msg.won ? '抓捕成功！' : '被警察追上了') : (msg.won ? '成功逃脱！' : '小偷溜走了')) +
+          (Number(msg.bounty_claimed || 0) > 0 ? ` (+${msg.bounty_claimed}悬赏金币!)` : '');
         matchResultBanner.classList.remove('is-hidden');
         addTimer(() => openDraftScreen(msg), 800);
         break;
 
       case 'draft_confirmed':
         profile.score = Number(msg.score ?? profile.score);
+        profile.coins = Number(msg.coins ?? profile.coins);
+        if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
         syncSlotsFromServer(msg.passives, msg.active_card);
         updateRankBadge();
         break;

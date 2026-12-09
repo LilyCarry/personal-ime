@@ -8,10 +8,16 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=5" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=6" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
+    <!-- 全服大喇叭 & 悬赏置顶飘条 -->
+    <div class="global-ticker is-hidden" id="global-ticker" role="status">
+      <span class="ticker-tag" id="ticker-tag">大喇叭</span>
+      <span class="ticker-text" id="ticker-text"></span>
+    </div>
+
     <!-- 微信浏览器非阻断提示条 -->
     <div class="wx-banner is-hidden" id="wx-banner" role="status">
       <span class="wx-banner-text">检测到微信内置浏览器，建议复制短网址到系统浏览器打开以获得完整震动与全屏体验</span>
@@ -65,7 +71,11 @@
           <div class="deck-strip">
             <div class="deck-strip-head">
               <span class="deck-title">当前肉鸽卡槽 (4被动+1主动)</span>
-              <button type="button" class="mini-reset-btn" id="btn-reset-deck">清空卡槽</button>
+              <div class="deck-actions">
+                <span class="coin-pill" id="my-coin-pill">金币 40</span>
+                <button type="button" class="shop-open-btn" id="btn-open-shop">商城</button>
+                <button type="button" class="mini-reset-btn" id="btn-reset-deck">清空卡槽</button>
+              </div>
             </div>
             <div class="deck-pills" id="lobby-deck-pills"></div>
           </div>
@@ -288,8 +298,43 @@
         </div>
       </div>
     </div>
+    <!-- 弹窗 C：金币商城（全服大喇叭 / 悬赏通缉 / 局外道具直购） -->
+    <div class="modal-backdrop is-hidden" id="modal-shop" role="dialog" aria-modal="true" aria-label="金币商城">
+      <div class="modal-sheet shop-sheet">
+        <div class="modal-head">
+          <div class="shop-title-row">
+            <span class="pill-badge is-hot">金币商城</span>
+            <span class="coin-pill" id="shop-balance">金币 40</span>
+          </div>
+          <button type="button" class="mini-nav-btn" id="btn-close-shop">关闭</button>
+        </div>
+
+        <p class="shop-feedback is-hidden" id="shop-feedback" role="status"></p>
+
+        <div class="shop-section">
+          <div class="shop-sec-title">全服大喇叭（20 金币 · 全场置顶播报）</div>
+          <div class="shop-inline-row">
+            <input id="shop-megaphone-input" type="text" maxlength="28" placeholder="输入喊话内容（最多28字）" />
+            <button type="button" class="shop-buy-btn" id="btn-send-megaphone">发射 20</button>
+          </div>
+        </div>
+
+        <div class="shop-section">
+          <div class="shop-sec-title">悬赏通缉令（花 30 金币给 TA 挂 +40 赏金）</div>
+          <div class="shop-inline-row">
+            <select id="shop-bounty-select"></select>
+            <button type="button" class="shop-buy-btn is-bounty" id="btn-place-bounty">通缉 30</button>
+          </div>
+        </div>
+
+        <div class="shop-section shop-scroll">
+          <div class="shop-sec-title">下局开局加成 & 整活主动卡直购（花金币不掉榜分）</div>
+          <div class="shop-grid" id="shop-items-grid"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=6"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=7"></script>
 </body>
 </html>

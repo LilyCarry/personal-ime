@@ -1739,3 +1739,216 @@ body {
   grid-template-columns: 1fr auto;
   gap: 8px;
 }
+
+/* 全服大喇叭 / 悬赏飘条 & 金币商城 */
+.global-ticker {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(94vw, 480px);
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: #fef08a;
+  color: var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.global-ticker.is-bounty {
+  background: #fee2e2;
+  color: #7f1d1d;
+}
+
+.global-ticker.is-claimed {
+  background: #dcfce7;
+  color: #14532d;
+}
+
+.ticker-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1.5px solid var(--ink);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.ticker-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deck-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.coin-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  background: #fef08a;
+  color: #713f12;
+  font-size: 10.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.shop-open-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1.5px solid var(--ink);
+  background: #f97316;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.deck-pill.is-buff-slot {
+  background: #dbeafe;
+  color: #1e3a8a;
+}
+
+.bounty-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1.5px solid #991b1b;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 10px;
+  font-weight: 900;
+  vertical-align: middle;
+}
+
+.shop-sheet {
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shop-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shop-feedback {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1.5px solid var(--ink);
+  background: #dcfce7;
+  color: #14532d;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.shop-feedback.is-error {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.shop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shop-scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.shop-sec-title {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--muted);
+}
+
+.shop-inline-row {
+  display: flex;
+  gap: 6px;
+}
+
+.shop-inline-row input,
+.shop-inline-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 2px solid var(--ink);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.shop-buy-btn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 2px solid var(--ink);
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shop-buy-btn.is-bounty {
+  background: #fca5a5;
+  color: #7f1d1d;
+}
+
+.shop-buy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.shop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.shop-card {
+  padding: 7px;
+  border-radius: 9px;
+  border: 2px solid var(--ink);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.shop-card-name {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.shop-card-desc {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.3;
+}

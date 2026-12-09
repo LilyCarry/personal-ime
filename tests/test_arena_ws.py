@@ -178,3 +178,86 @@ def test_arena_guest_join_bot_challenge_and_public_config(tmp_path: Path, monkey
             m1 = _recv_until_type(ws_p1, {"match_found"})
             m2 = _recv_until_type(ws_p2, {"match_found"})
             assert m1["room_id"] == m2["room_id"]
+
+
+def test_arena_shop_megaphone_bounty_buff_and_card_buy(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "shop.db")
+
+    with TestClient(app) as client:
+        pub = client.get("/api/arena/public-config").json()
+        assert len(pub["shop"]) >= 10
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_buyer,
+            client.websocket_connect("/ws/arena") as ws_target,
+        ):
+            ws_buyer.send_json({"type": "join", "player_id": "p_buyer", "nickname": "Buyer", "role_pref": "police"})
+            j1 = _recv_until_type(ws_buyer, {"joined"})
+            assert j1["coins"] == 40
+
+            ws_target.send_json({"type": "join", "player_id": "p_target", "nickname": "Target", "role_pref": "thief"})
+            _recv_until_type(ws_target, {"joined"})
+
+            # Insufficient coins rejected
+            ws_buyer.send_json({"type": "shop_buy", "item_id": "buy_shared_fever"})
+            fail_res = _recv_until_type(ws_buyer, {"shop_result"})
+            assert fail_res["ok"] is False
+
+            # Megaphone broadcasts global_announcement to all players
+            ws_buyer.send_json({"type": "shop_buy", "item_id": "megaphone", "text": "厚德大道见真章"})
+            mega_res = _recv_until_type(ws_buyer, {"shop_result"})
+            assert mega_res["ok"] is True
+            assert mega_res["coins"] == 20
+            ann_b = _recv_until_type(ws_buyer, {"global_announcement"})
+            ann_t = _recv_until_type(ws_target, {"global_announcement"})
+            assert ann_b["kind"] == "megaphone"
+            assert ann_t["text"] == "厚德大道见真章"
+
+            # Grant buyer more coins via admin to test bounty + direct card
+            upd = client.patch(
+                "/api/arena/admin/players/p_buyer",
+                headers={"X-Admin-Token": "test-secret"},
+                json={"coins": 200},
+            )
+            assert upd.status_code == 200
+
+            ws_buyer.send_json({"type": "shop_buy", "item_id": "place_bounty", "target_id": "p_target"})
+            bounty_res = _recv_until_type(ws_buyer, {"shop_result"})
+            assert bounty_res["ok"] is True
+            assert bounty_res["coins"] == 170
+            bounty_ann = _recv_until_type(ws_target, {"global_announcement"})
+            assert bounty_ann["kind"] == "bounty"
+            assert bounty_ann["bounty_coins"] == 40
+
+            # Target buys first_shield, buyer buys banana_peel
+            ws_target.send_json({"type": "shop_buy", "item_id": "buff_shield"})
+            sh_res = _recv_until_type(ws_target, {"shop_result"})
+            assert sh_res["ok"] is True
+            assert "first_shield" in sh_res["next_match_buffs"]
+
+            ws_buyer.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            card_res = _recv_until_type(ws_buyer, {"shop_result"})
+            assert card_res["ok"] is True
+            assert card_res["active_card"] == "banana_peel"
+
+            # Challenge -> match -> first_shield blocks banana_peel -> quit claims bounty
+            ws_buyer.send_json({"type": "challenge", "target_id": "p_target"})
+            _recv_until_type(ws_target, {"incoming_challenge"})
+            ws_target.send_json({"type": "accept_challenge", "challenger_id": "p_buyer"})
+            m_b = _recv_until_type(ws_buyer, {"match_found"})
+            m_t = _recv_until_type(ws_target, {"match_found"})
+            assert m_t["has_first_shield"] is True
+
+            ws_buyer.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            ch_b = _recv_until_type(ws_buyer, {"chaos_event"})
+            ch_t = _recv_until_type(ws_target, {"chaos_event"})
+            assert ch_b["blocked_by_shield"] is True
+            assert ch_t["blocked_by_shield"] is True
+
+            ws_target.send_json({"type": "quit_match"})
+            end_b = _recv_until_type(ws_buyer, {"match_end"})
+            assert end_b["won"] is True
+            assert end_b["bounty_claimed"] == 40
+            claimed_ann = _recv_until_type(ws_target, {"global_announcement"})
+            assert claimed_ann["kind"] == "bounty_claimed"

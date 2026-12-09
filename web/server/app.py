@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from profiler.rules_schema import export_catalog
-from web.server.arena_hub import ArenaHub
+from web.server.arena_hub import SHOP_CATALOG, ArenaHub
 from web.server.deepseek_client import analyze_typing_style_async, close_async_client
 from web.server.storage import LeaderboardStorage
 
@@ -158,7 +158,7 @@ def create_app(
 
     @app.get("/api/arena/public-config")
     async def get_arena_public_config() -> dict[str, Any]:
-        return {"rules": arena_hub.rules, "cards": arena_hub.cards}
+        return {"rules": arena_hub.rules, "cards": arena_hub.cards, "shop": SHOP_CATALOG}
 
     @app.websocket("/ws/arena")
     async def ws_arena_player(websocket: WebSocket) -> None:

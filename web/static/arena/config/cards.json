@@ -135,12 +135,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "banana_peel",
-      "desc": "丢出超大香蕉皮击退 1.8m 并猛滑 2.5s",
+      "desc": "强控对手原地打滑 4s 无法推进并击退 2m",
       "weight": 110,
       "mini_kb_fx": "banana",
       "mini_kb_keys": ["B", "N", "M"],
       "levels": {
-        "1": { "slip_sec": 2.5, "speed_penalty_pct": 85, "knockback_m": 1.8 }
+        "1": { "slip_sec": 4.0, "speed_penalty_pct": 100, "knockback_m": 2.0 }
       }
     },
     {
@@ -151,12 +151,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "faulty_key",
-      "desc": "感染对手整副键盘 5.5s，每键须连敲 2 下",
+      "desc": "6s 内每次打字须先点红键再回目标键（红键不算数）",
       "weight": 100,
       "mini_kb_fx": "red",
       "mini_kb_keys": ["E", "I", "N", "G"],
       "levels": {
-        "1": { "duration_sec": 5.5, "required_taps": 2 }
+        "1": { "duration_sec": 6.0, "red_decoy": true }
       }
     },
     {
@@ -167,12 +167,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "key_swap",
-      "desc": "同时打乱对手 3 组高频键帽 6s",
+      "desc": "同时打乱对手 5 组高频键帽 6s",
       "weight": 105,
       "mini_kb_fx": "purple",
       "mini_kb_keys": ["D", "F", "J", "K"],
       "levels": {
-        "1": { "duration_sec": 6.0, "pairs_count": 3 }
+        "1": { "duration_sec": 6.0, "pairs_count": 5 }
       }
     },
     {
@@ -183,12 +183,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "dialect_drop",
-      "desc": "向对手空投超长绕口令并减速 35% 持续 5s",
+      "desc": "空投无规律方言/绕口令怪句并减速 35% 持续 5s",
       "weight": 95,
       "mini_kb_fx": "purple",
       "mini_kb_keys": ["Z", "H", "C", "N"],
       "levels": {
-        "1": { "duration_sec": 5.0, "slow_pct": 35, "word_count": 1, "extra_syllables": 4 }
+        "1": { "duration_sec": 5.0, "slow_pct": 35, "random_chaos": true }
       }
     },
     {
@@ -199,12 +199,12 @@
       "slot_type": "active",
       "category": "ime_assist",
       "icon_id": "ai_instant_word",
-      "desc": "AI 瞬秒当前词条并火箭前冲 6.5m",
+      "desc": "AI 连续瞬秒 2 词并火箭冲刺 11m",
       "weight": 90,
       "mini_kb_fx": "gold",
       "mini_kb_keys": ["A", "I", "O", "K"],
       "levels": {
-        "1": { "instant_words": 1, "dash_meters": 6.5 }
+        "1": { "instant_words": 2, "dash_meters": 11.0 }
       }
     },
     {
@@ -215,12 +215,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "blackout_caps",
-      "desc": "抹除对手全部 26 键帽并减速 30% 持续 5.5s",
+      "desc": "全黑覆盖对手键盘（无字无边框）并减速 30% 持续 5.5s",
       "weight": 100,
       "mini_kb_fx": "blackout",
       "mini_kb_keys": "ALL",
       "levels": {
-        "1": { "duration_sec": 5.5, "spotlight_px": 92, "slow_pct": 30 }
+        "1": { "duration_sec": 5.5, "total_dark": true, "slow_pct": 30 }
       }
     },
     {
@@ -231,12 +231,12 @@
       "slot_type": "active",
       "category": "chaos",
       "icon_id": "shared_fever",
-      "desc": "双方盲打 5.5s，释放者先火箭前冲 4m 且推力暴涨",
+      "desc": "双方盲打 5.5s，开局爆发后按递减曲线控速区间",
       "weight": 100,
       "mini_kb_fx": "gold",
       "mini_kb_keys": "ALL",
       "levels": {
-        "1": { "duration_sec": 5.5, "caster_push_bonus": 0.75, "head_start_m": 4.0 }
+        "1": { "duration_sec": 5.5, "head_start_m": 3.0, "caster_max_mps": 6.75, "opp_max_mps": 4.5 }
       }
     }
   ]

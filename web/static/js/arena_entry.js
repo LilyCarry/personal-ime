@@ -1,5 +1,5 @@
 import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=2';
-import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=2';
+import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=3';
 import { cardSvgIcon } from '/static/arena/art/props.js';
 import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
 
@@ -48,16 +48,43 @@ const WORD_BANK = [
   { hanzi: '快跑别回头', syllables: ['kuai', 'pao', 'bie', 'hui', 'tou'] }
 ];
 
-const DIALECT_TONGUE_TWISTER = {
-  hanzi: '红鲤鱼与绿鲤鱼与驴',
-  syllables: ['hong', 'li', 'yu', 'yu', 'lv', 'li', 'yu', 'yu', 'lv']
-};
+const DIALECT_CHAOS_POOL = [
+  { hanzi: '黑化肥发灰会挥发', syllables: ['hei', 'hua', 'fei', 'fa', 'hui', 'hui', 'hui', 'fa'] },
+  { hanzi: '红鲤鱼与绿鲤鱼与驴', syllables: ['hong', 'li', 'yu', 'yu', 'lv', 'li', 'yu', 'yu', 'lv'] },
+  { hanzi: '弄啥嘞中不中', syllables: ['nong', 'sha', 'lei', 'zhong', 'bu', 'zhong'] },
+  { hanzi: '扁担长板凳宽', syllables: ['bian', 'dan', 'chang', 'ban', 'deng', 'kuan'] },
+  { hanzi: '四是四十是十', syllables: ['si', 'shi', 'si', 'shi', 'shi', 'shi'] },
+  { hanzi: '兜里揣着仨枣儿', syllables: ['dou', 'li', 'chuai', 'zhe', 'sa', 'zao', 'er'] },
+  { hanzi: '八百标兵奔北坡', syllables: ['ba', 'bai', 'biao', 'bing', 'ben', 'bei', 'po'] },
+  { hanzi: '刘奶奶找牛奶奶', syllables: ['liu', 'nai', 'nai', 'zhao', 'niu', 'nai', 'nai'] }
+];
 
-const SWAP_PAIRS_TRIPLE = [
+function buildChaosDialectWord() {
+  if (Math.random() < 0.72) {
+    return DIALECT_CHAOS_POOL[Math.floor(Math.random() * DIALECT_CHAOS_POOL.length)];
+  }
+  const chunks = ['zhuang', 'chuang', 'shuang', 'nve', 'lve', 'jiong', 'qiong', 'xiong', 'cuan', 'zuo'];
+  const count = 5 + Math.floor(Math.random() * 3);
+  const picked = [];
+  for (let i = 0; i < count; i++) {
+    picked.push(chunks[Math.floor(Math.random() * chunks.length)]);
+  }
+  return { hanzi: '方言乱码突袭!', syllables: picked };
+}
+
+const SWAP_PAIRS_FIVE = [
+  ['q', 'p'],
   ['e', 'r'],
   ['d', 'f'],
-  ['j', 'k']
+  ['j', 'k'],
+  ['u', 'i']
 ];
+
+function pickFaultyRedKey(excludeKey) {
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+  const pool = letters.split('').filter((ch) => ch !== excludeKey);
+  return pool[Math.floor(Math.random() * pool.length)] || 'q';
+}
 
 const GUIDE_SEQUENCE = ['p', 'a', 'o'];
 const GUIDE_KEYS = ['p', 'a', 'o', 's', 'd'];
@@ -823,7 +850,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     swapUntil: 0,
     swapPairs: null,
     faultyUntil: 0,
-    faultyTapKey: '',
+    faultyRedKey: '',
+    stunnedUntil: 0,
     thiefSlipUntil: 0,
     bananaS: null,
     myKeyBubble: '',
@@ -929,10 +957,14 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     const now = performance.now();
     const isFever = now < match.feverUntil;
     const isBlackout = now < match.blackoutUntil;
+    const isStunned = now < match.stunnedUntil;
     const isSwap = now < match.swapUntil && Array.isArray(match.swapPairs);
-    const isFaulty = now < match.faultyUntil;
+    const isFaulty = now < match.faultyUntil && Boolean(match.faultyRedKey);
     const { target, next } = getTargetAndNext();
     const neighbors = getUnlockedNeighborSet(target);
+
+    matchKbRows.classList.toggle('is-total-blackout', isBlackout);
+    matchKbRows.classList.toggle('is-banana-stun', isStunned);
 
     const swapMap = {};
     if (isSwap) {
@@ -943,11 +975,27 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     }
 
     Object.entries(match.keyMap).forEach(([k, btn]) => {
-      btn.classList.remove('is-target', 'is-neighbor', 'is-next', 'is-swap', 'is-blackout', 'is-fever');
+      btn.classList.remove(
+        'is-target',
+        'is-neighbor',
+        'is-next',
+        'is-swap',
+        'is-faulty-red',
+        'is-blackout',
+        'is-fever'
+      );
+      if (isBlackout) {
+        btn.textContent = '';
+        btn.classList.add('is-blackout');
+        return;
+      }
+
       const label = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
       btn.textContent = label;
 
-      if (isFever) {
+      if (isFaulty && k === match.faultyRedKey) {
+        btn.classList.add('is-faulty-red');
+      } else if (isFever) {
         btn.classList.add('is-fever');
       } else if (k === target) {
         btn.classList.add('is-target');
@@ -956,11 +1004,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       } else if (k === next) {
         btn.classList.add('is-next');
       }
-      if (swapMap[k] || (isFaulty && k === target)) {
+      if (swapMap[k]) {
         btn.classList.add('is-swap');
-      }
-      if (isBlackout) {
-        btn.classList.add('is-blackout');
       }
     });
   }
@@ -1015,24 +1060,34 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
   function handleKeyPress(rawKey) {
     if (!match.active) return;
-    let letter = rawKey.toLowerCase();
-    if (!match.keyMap[letter]) return;
+    const rawLower = rawKey.toLowerCase();
+    if (!match.keyMap[rawLower]) return;
 
     const now = performance.now();
+    if (now < match.stunnedUntil) {
+      matchToast.textContent = '踩到香蕉皮! 强制失控打滑中...';
+      return;
+    }
+
+    if (now < match.faultyUntil && match.faultyRedKey && getPassiveLv('debounce_shield') === 0) {
+      if (rawLower === match.faultyRedKey) {
+        match.faultyRedKey = '';
+        renderKeyboardVisuals();
+        matchToast.textContent = '红键已消(不算进度)，快回目标键!';
+        return;
+      }
+      match.shakeCur = true;
+      renderSyllables();
+      matchToast.textContent = `坏键盘! 先点红键 [${match.faultyRedKey.toUpperCase()}] 再回来打`;
+      return;
+    }
+
+    let letter = rawLower;
     if (now < match.swapUntil && Array.isArray(match.swapPairs)) {
       for (const [a, b] of match.swapPairs) {
         if (letter === a) { letter = b; break; }
         if (letter === b) { letter = a; break; }
       }
-    }
-
-    if (now < match.faultyUntil && getPassiveLv('debounce_shield') === 0) {
-      if (match.faultyTapKey !== letter) {
-        match.faultyTapKey = letter;
-        matchToast.textContent = `坏键盘传染中：再敲 1 下 ${letter.toUpperCase()}!`;
-        return;
-      }
-      match.faultyTapKey = '';
     }
 
     const isFever = now < match.feverUntil;
@@ -1099,6 +1154,12 @@ function metersToS(meters, trackLen, finishS = 0.94) {
         wordDone = advanceCursor();
         matchToast.textContent = neighbors.has(letter) && letter !== target ? '邻键绿区生效!' : '命中推进!';
       }
+
+      if (now < match.faultyUntil && getPassiveLv('debounce_shield') === 0) {
+        const nextInfo = getTargetAndNext();
+        match.faultyRedKey = pickFaultyRedKey(nextInfo.target);
+        renderKeyboardVisuals();
+      }
     } else {
       match.misses += 1;
       match.combo = 0;
@@ -1130,9 +1191,9 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     sendWs({ type: 'cast_active', card_id: actId });
 
     if (actId === 'ai_instant_word') {
-      match.wordIdx += 1;
+      match.wordIdx += 2;
       loadWord(match.wordIdx);
-      matchToast.textContent = 'AI 秒词火箭前冲 6.5m!';
+      matchToast.textContent = 'AI 瞬秒 2 词火箭冲刺 11m!';
     }
   });
 
@@ -1170,7 +1231,8 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.swapUntil = 0;
     match.swapPairs = null;
     match.faultyUntil = 0;
-    match.faultyTapKey = '';
+    match.faultyRedKey = '';
+    match.stunnedUntil = 0;
     match.thiefSlipUntil = 0;
     match.bananaS = null;
     match.myKeyBubble = '';
@@ -1197,7 +1259,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     const isMine = msg.by === match.myRole;
     if (cid === 'shared_fever') {
       match.feverUntil = now + 5500;
-      matchToast.textContent = isMine ? '全场无双 5.5s! 抢跑 4m 乱按狂飙' : `${match.oppName} 开启全场无双!`;
+      matchToast.textContent = isMine ? '全场无双 5.5s! 爆发递减控速' : `${match.oppName} 开启全场无双!`;
       renderKeyboardVisuals();
       return;
     }
@@ -1205,8 +1267,10 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       if (cid === 'banana_peel') {
         match.bananaS = Math.min(mapAdapter.finishS || 0.94, (match.myRole === 'police' ? match.thiefS : match.policeS) + 0.012);
         match.oppSlipping = true;
-        addTimer(() => { match.oppSlipping = false; }, 2500);
-        matchToast.textContent = '丢出大香蕉皮! 对手击退并猛滑 2.5s';
+        addTimer(() => { match.oppSlipping = false; }, 4000);
+        matchToast.textContent = '丢出强控香蕉皮! 对手击退并定身 4s';
+      } else if (cid === 'ai_instant_word') {
+        matchToast.textContent = 'AI 瞬秒 2 词火箭冲刺 11m!';
       } else {
         matchToast.textContent = '已向对手释放强力干扰!';
       }
@@ -1215,29 +1279,31 @@ function metersToS(meters, trackLen, finishS = 0.94) {
 
     if (cid === 'blackout_caps') {
       match.blackoutUntil = now + 5500;
-      matchToast.textContent = `${match.oppName} 触发关灯无刻 5.5s!`;
+      matchToast.textContent = `${match.oppName} 触发全黑无边框 5.5s!`;
     } else if (cid === 'key_swap') {
-      match.swapPairs = SWAP_PAIRS_TRIPLE;
+      match.swapPairs = SWAP_PAIRS_FIVE;
       match.swapUntil = now + 6000;
-      matchToast.textContent = `${match.oppName} 打乱了你 3 组键帽 6s!`;
+      matchToast.textContent = `${match.oppName} 打乱了你 5 组键帽 6s!`;
     } else if (cid === 'banana_peel') {
       const myS = match.myRole === 'police' ? match.policeS : match.thiefS;
       match.bananaS = Math.min(mapAdapter.finishS || 0.94, myS + 0.01);
-      match.thiefSlipUntil = now + 2500;
-      matchToast.textContent = `${match.oppName} 甩出超大香蕉皮! 击退猛滑 2.5s`;
+      match.stunnedUntil = now + 4000;
+      match.thiefSlipUntil = now + 4000;
+      matchToast.textContent = `${match.oppName} 甩出香蕉皮! 击退并强制打滑 4s`;
     } else if (cid === 'faulty_key') {
       if (getPassiveLv('debounce_shield') > 0) {
         matchToast.textContent = '去抖盾彻底免疫对方坏键盘!';
       } else {
-        match.faultyUntil = now + 5500;
-        match.faultyTapKey = '';
-        matchToast.textContent = `${match.oppName} 传染坏键盘 5.5s! 每键须连敲 2 下`;
+        const curInfo = getTargetAndNext();
+        match.faultyUntil = now + 6000;
+        match.faultyRedKey = pickFaultyRedKey(curInfo.target);
+        matchToast.textContent = `${match.oppName} 传染坏键盘 6s! 先点红键再打`;
       }
     } else if (cid === 'dialect_drop') {
-      loadWord(match.wordIdx, DIALECT_TONGUE_TWISTER);
-      matchToast.textContent = `${match.oppName} 空投超长绕口令 + 减速 5s!`;
+      loadWord(match.wordIdx, buildChaosDialectWord());
+      matchToast.textContent = `${match.oppName} 空投无规律方言怪句 + 减速 5s!`;
     } else if (cid === 'ai_instant_word') {
-      matchToast.textContent = `${match.oppName} 触发 AI 秒词火箭冲刺 6.5m!`;
+      matchToast.textContent = `${match.oppName} 触发 AI 秒词火箭冲刺 11m!`;
     }
     renderKeyboardVisuals();
   }
@@ -1251,7 +1317,7 @@ function metersToS(meters, trackLen, finishS = 0.94) {
     match.policeS += (match.targetPoliceS - match.policeS) * lerpAlpha;
     match.thiefS += (match.targetThiefS - match.thiefS) * lerpAlpha;
 
-    if (match.autoStartAt > 0 && getPassiveLv('auto_complete') > 0) {
+    if (match.autoStartAt > 0 && getPassiveLv('auto_complete') > 0 && now >= match.stunnedUntil) {
       const p = Math.min(1, (now - match.autoStartAt) / Math.max(120, match.autoCompleteMs));
       matchAutoFill.style.width = `${Math.round(p * 100)}%`;
       if (p >= 1) {
@@ -1265,9 +1331,10 @@ function metersToS(meters, trackLen, finishS = 0.94) {
       matchAutoFill.style.width = '0%';
     }
 
-    const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}${now < match.faultyUntil ? 1 : 0}`;
+    const visFlags = `${now < match.feverUntil ? 1 : 0}${now < match.blackoutUntil ? 1 : 0}${now < match.swapUntil ? 1 : 0}${now < match.faultyUntil ? 1 : 0}${now < match.stunnedUntil ? 1 : 0}`;
     if (visFlags !== match.lastVisFlags) {
       match.lastVisFlags = visFlags;
+      if (now >= match.faultyUntil) match.faultyRedKey = '';
       renderKeyboardVisuals();
     }
 

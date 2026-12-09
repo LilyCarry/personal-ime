@@ -251,16 +251,9 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const oppScreenY = (oppPt.y - cam.y) * curZoom + viewH / 2 + 12;
 
     if (m.fxMode === 'blackout') {
-      const spotR = viewW < 420 ? 96 : 122;
-      const grad = ctx.createRadialGradient(
-        focusScreenX, focusScreenY - 12, spotR * 0.35,
-        focusScreenX, focusScreenY - 12, spotR * 1.45
-      );
-      grad.addColorStop(0, 'rgba(9, 9, 11, 0)');
-      grad.addColorStop(0.6, 'rgba(9, 9, 11, 0.72)');
-      grad.addColorStop(1, 'rgba(9, 9, 11, 0.94)');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.96)';
       ctx.fillRect(0, 0, viewW, viewH);
+      drawTag(ctx, '关灯全黑!', viewW / 2, viewH / 2, '#09090b', '#FACC15', '#FACC15');
     }
 
     if (m.fxMode === 'fever') {

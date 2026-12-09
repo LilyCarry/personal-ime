@@ -1064,6 +1064,16 @@ body {
   gap: 6px;
 }
 
+.kb-rows.is-total-blackout {
+  background: #09090b;
+  border-radius: 10px;
+}
+
+.kb-rows.is-banana-stun {
+  opacity: 0.48;
+  filter: grayscale(0.45);
+}
+
 .kb-row {
   display: flex;
   justify-content: center;
@@ -1120,9 +1130,20 @@ body {
   border-color: var(--swap);
 }
 
+.vkey.is-faulty-red {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  border-color: #7f1d1d !important;
+  transform: translateY(-2px) scale(1.06);
+  z-index: 4;
+}
+
 .vkey.is-blackout {
-  background: #18181b;
-  color: transparent;
+  background: #09090b !important;
+  color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  transform: none !important;
 }
 
 .vkey.is-fever {

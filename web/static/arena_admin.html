@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F6F9" />
   <title>厚德大道 Arena | 运营与实时控制台</title>
-  <link rel="stylesheet" href="/static/css/arena_admin.css?v=1" />
+  <link rel="stylesheet" href="/static/css/arena_admin.css?v=2" />
 </head>
 <body>
   <!-- 全局提示横幅 -->
@@ -153,6 +153,17 @@
         data-tab="config"
       >
         概率与规则
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-megaphone"
+        id="tab-btn-megaphone"
+        data-tab="megaphone"
+      >
+        小喇叭管理
       </button>
     </div>
 
@@ -366,6 +377,7 @@
                 <th>排名</th>
                 <th>昵称</th>
                 <th>积分</th>
+                <th>金币 / 赏金</th>
                 <th>胜 / 负 / 连胜</th>
                 <th>当前状态</th>
                 <th>卡槽摘要</th>
@@ -374,7 +386,7 @@
             </thead>
             <tbody id="arena-lb-tbody">
               <tr>
-                <td colspan="7" class="empty-cell">暂无在线或历史玩家记录。</td>
+                <td colspan="8" class="empty-cell">暂无在线或历史玩家记录。</td>
               </tr>
             </tbody>
           </table>
@@ -794,32 +806,147 @@
         </div>
       </article>
     </section>
+
+    <!-- Tab 4: 小喇叭管理 -->
+    <section class="tab-panel" id="panel-megaphone" role="tabpanel" aria-labelledby="tab-btn-megaphone">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">全服大喇叭控制与系统广播</h2>
+            <p class="card-desc">实时控制玩家商城大喇叭禁言与冷却间隔，或由后台直接向全大厅与大屏推送置顶弹幕。</p>
+          </div>
+          <span class="badge badge-status-idle" id="megaphone-status-badge">正常发言 · 冷却 3s</span>
+        </div>
+
+        <div class="megaphone-settings-row">
+          <label class="checkbox-label" for="megaphone-muted-checkbox">
+            <input type="checkbox" id="megaphone-muted-checkbox" />
+            <span>全服大喇叭禁言 (禁止玩家购买发送)</span>
+          </label>
+          <div class="megaphone-cooldown-group">
+            <label class="field-label" for="megaphone-cooldown-input">冷却秒数 (0-60s)</label>
+            <input
+              id="megaphone-cooldown-input"
+              type="number"
+              min="0"
+              max="60"
+              step="0.5"
+              value="3"
+              class="text-input text-input-compact"
+            />
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-save-megaphone-settings">
+            保存设置
+          </button>
+        </div>
+
+        <div class="divider"></div>
+
+        <form class="announcement-form-grid" id="announcement-send-form">
+          <div class="form-field">
+            <label class="field-label" for="megaphone-sender-input">署名 (最多 16 字)</label>
+            <input
+              id="megaphone-sender-input"
+              type="text"
+              maxlength="16"
+              value="系统广播"
+              class="text-input"
+              placeholder="系统广播"
+            />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="megaphone-kind-select">广播类型</label>
+            <select id="megaphone-kind-select" class="select-input">
+              <option value="megaphone">大喇叭 (megaphone)</option>
+              <option value="bounty">悬赏通缉 (bounty)</option>
+              <option value="bounty_claimed">赏金兑现 (bounty_claimed)</option>
+            </select>
+          </div>
+          <div class="form-field announcement-text-field">
+            <label class="field-label" for="megaphone-text-input">广播内容 (最多 60 字)</label>
+            <input
+              id="megaphone-text-input"
+              type="text"
+              maxlength="60"
+              class="text-input"
+              placeholder="输入全服广播内容..."
+              required
+            />
+          </div>
+          <div class="announcement-submit-wrap">
+            <button type="submit" class="btn btn-primary" id="btn-send-announcement">
+              全服发送
+            </button>
+          </div>
+        </form>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">
+              当前全服广播记录
+              <span class="badge badge-ai" id="announcements-count">0</span>
+            </h2>
+            <p class="card-desc">撤回或清空后，所有在线玩家客户端与大屏将立即移除对应浮动弹幕。</p>
+          </div>
+          <button type="button" class="btn btn-danger-outline btn-sm" id="btn-clear-announcements">
+            一键清空全部
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" aria-label="全服广播记录">
+            <thead>
+              <tr>
+                <th>#ID</th>
+                <th>类型</th>
+                <th>发送者</th>
+                <th>广播内容</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="announcements-tbody">
+              <tr>
+                <td colspan="5" class="empty-cell">暂无全服广播记录。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
   </div>
 
   <!-- 玩家信息编辑弹窗 -->
   <div class="modal-backdrop is-hidden" id="player-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="player-modal-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 class="modal-title" id="player-modal-title">编辑玩家数据</h3>
+        <h3 class="modal-title" id="player-modal-title">编辑玩家数据与卡槽</h3>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-close-player-modal" aria-label="关闭弹窗">关闭</button>
       </div>
       <form class="modal-form" id="player-edit-form">
         <input type="hidden" id="edit-player-id" />
-        <div class="form-field">
-          <label class="field-label" for="edit-player-nickname">昵称</label>
-          <input id="edit-player-nickname" type="text" maxlength="16" class="text-input" required />
-        </div>
         <div class="form-row-2">
+          <div class="form-field">
+            <label class="field-label" for="edit-player-nickname">昵称</label>
+            <input id="edit-player-nickname" type="text" maxlength="16" class="text-input" required />
+          </div>
           <div class="form-field">
             <label class="field-label" for="edit-player-score">积分 (score)</label>
             <input id="edit-player-score" type="number" min="0" step="1" class="text-input" required />
           </div>
-          <div class="form-field">
-            <label class="field-label" for="edit-player-streak">连胜 (win_streak)</label>
-            <input id="edit-player-streak" type="number" min="0" step="1" class="text-input" required />
-          </div>
         </div>
         <div class="form-row-2">
+          <div class="form-field">
+            <label class="field-label" for="edit-player-coins">金币 (coins)</label>
+            <input id="edit-player-coins" type="number" min="0" step="1" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="edit-player-bounty">赏金 (bounty_coins)</label>
+            <input id="edit-player-bounty" type="number" min="0" step="1" class="text-input" required />
+          </div>
+        </div>
+        <div class="form-row-3">
           <div class="form-field">
             <label class="field-label" for="edit-player-wins">胜场 (wins)</label>
             <input id="edit-player-wins" type="number" min="0" step="1" class="text-input" required />
@@ -828,7 +955,87 @@
             <label class="field-label" for="edit-player-losses">负场 (losses)</label>
             <input id="edit-player-losses" type="number" min="0" step="1" class="text-input" required />
           </div>
+          <div class="form-field">
+            <label class="field-label" for="edit-player-streak">连胜 (win_streak)</label>
+            <input id="edit-player-streak" type="number" min="0" step="1" class="text-input" required />
+          </div>
         </div>
+
+        <div class="divider"></div>
+
+        <div class="form-field">
+          <label class="field-label">4 个被动卡槽</label>
+          <div class="passive-slots-grid" id="edit-passive-slots-grid">
+            <div class="passive-slot-row">
+              <select class="select-input edit-passive-card" data-slot="0" aria-label="被动卡槽 1 卡牌"></select>
+              <select class="select-input select-compact edit-passive-level" data-slot="0" aria-label="被动卡槽 1 等级">
+                <option value="1">Lv1</option>
+                <option value="2">Lv2</option>
+                <option value="3">Lv3</option>
+              </select>
+            </div>
+            <div class="passive-slot-row">
+              <select class="select-input edit-passive-card" data-slot="1" aria-label="被动卡槽 2 卡牌"></select>
+              <select class="select-input select-compact edit-passive-level" data-slot="1" aria-label="被动卡槽 2 等级">
+                <option value="1">Lv1</option>
+                <option value="2">Lv2</option>
+                <option value="3">Lv3</option>
+              </select>
+            </div>
+            <div class="passive-slot-row">
+              <select class="select-input edit-passive-card" data-slot="2" aria-label="被动卡槽 3 卡牌"></select>
+              <select class="select-input select-compact edit-passive-level" data-slot="2" aria-label="被动卡槽 3 等级">
+                <option value="1">Lv1</option>
+                <option value="2">Lv2</option>
+                <option value="3">Lv3</option>
+              </select>
+            </div>
+            <div class="passive-slot-row">
+              <select class="select-input edit-passive-card" data-slot="3" aria-label="被动卡槽 4 卡牌"></select>
+              <select class="select-input select-compact edit-passive-level" data-slot="3" aria-label="被动卡槽 4 等级">
+                <option value="1">Lv1</option>
+                <option value="2">Lv2</option>
+                <option value="3">Lv3</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label">主动卡槽与库存 (0-5)</label>
+          <div class="active-slot-row">
+            <select id="edit-player-active-card" class="select-input" aria-label="主动卡槽卡牌"></select>
+            <input
+              id="edit-player-active-stock"
+              type="number"
+              min="0"
+              max="5"
+              step="1"
+              value="0"
+              class="text-input text-input-compact"
+              aria-label="主动卡库存"
+            />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label">下局加成 (next_match_buffs)</label>
+          <div class="buffs-check-row">
+            <label class="checkbox-label">
+              <input type="checkbox" name="edit-next-buff" value="start_rocket" />
+              <span>起跑火箭 (start_rocket)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" name="edit-next-buff" value="full_charge" />
+              <span>开局满充能 (full_charge)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" name="edit-next-buff" value="first_shield" />
+              <span>首击免疫盾 (first_shield)</span>
+            </label>
+          </div>
+        </div>
+
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" id="btn-cancel-player-modal">取消</button>
           <button type="submit" class="btn btn-primary" id="btn-save-player-modal">保存修改</button>
@@ -837,6 +1044,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_admin.js?v=2"></script>
+  <script type="module" src="/static/js/arena_admin.js?v=3"></script>
 </body>
 </html>

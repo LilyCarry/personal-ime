@@ -659,6 +659,12 @@ body {
   gap: 10px;
 }
 
+.form-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .form-field {
   min-width: 0;
 }
@@ -917,7 +923,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  max-width: 240px;
+  max-width: 280px;
 }
 
 .deck-chip {
@@ -927,6 +933,69 @@ body {
   background: var(--surface-alt);
   font-size: 11px;
   color: var(--ink-secondary);
+}
+
+.deck-chip.is-active-chip {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.deck-chip.is-buff-chip {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.badge-bounty {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.badge-kind-megaphone {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.badge-kind-bounty {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.badge-kind-claimed {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+/* Tab 4: 小喇叭管理 */
+.megaphone-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.megaphone-cooldown-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.megaphone-cooldown-group .field-label {
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.announcement-form-grid {
+  display: grid;
+  grid-template-columns: 160px 190px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.announcement-submit-wrap {
+  display: flex;
+  align-items: flex-end;
 }
 
 /* Tab 3: 概率与规则 */
@@ -1159,12 +1228,40 @@ body {
 
 .modal-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 620px;
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 18px 20px;
   box-shadow: var(--shadow-md);
+}
+
+.passive-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.passive-slot-row,
+.active-slot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.passive-slot-row .select-input:first-child,
+.active-slot-row .select-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.buffs-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 0 2px;
 }
 
 .modal-head {
@@ -1208,6 +1305,12 @@ body {
   .top-cards-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .announcement-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .announcement-text-field {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 760px) {
@@ -1224,7 +1327,10 @@ body {
   .rules-grid,
   .sim-controls,
   .top-cards-grid,
-  .form-row-2 {
+  .form-row-2,
+  .form-row-3,
+  .passive-slots-grid,
+  .announcement-form-grid {
     grid-template-columns: 1fr;
   }
   .tier-prob-grid {

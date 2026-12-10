@@ -108,6 +108,32 @@ class SimulateDraftRequest(BaseModel):
     rounds_since_ssr: int = Field(default=0, ge=0)
 
 
+class AdminPlayerUpdateRequest(BaseModel):
+    nickname: str | None = None
+    score: int | None = None
+    coins: int | None = None
+    bounty_coins: int | None = None
+    wins: int | None = None
+    losses: int | None = None
+    win_streak: int | None = None
+    reset_deck: bool | None = None
+    passives: dict[str, int] | None = None
+    active_card: str | None = None
+    active_stock: int | None = None
+    next_match_buffs: list[str] | None = None
+
+
+class AdminAnnouncementRequest(BaseModel):
+    text: str = ""
+    sender: str = "系统广播"
+    kind: str = "megaphone"
+
+
+class MegaphoneSettingsRequest(BaseModel):
+    muted: bool | None = None
+    cooldown_sec: float | None = None
+
+
 def create_app(
     *,
     db_path: str | Path | None = None,
@@ -258,8 +284,8 @@ def create_app(
         return {"ok": True, "removed": removed}
 
     @app.patch("/api/arena/admin/players/{player_id}", dependencies=[Depends(_verify_admin_token)])
-    async def admin_update_player(player_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        updated = arena_hub.update_player(player_id, payload)
+    async def admin_update_player(player_id: str, payload: AdminPlayerUpdateRequest) -> dict[str, Any]:
+        updated = arena_hub.update_player(player_id, payload.model_dump(exclude_unset=True))
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Player {player_id} not found.")
         return {"ok": True, "player": updated}
@@ -269,6 +295,41 @@ def create_app(
         if not arena_hub.delete_player(player_id):
             raise HTTPException(status_code=404, detail=f"Player {player_id} not found.")
         return {"ok": True}
+
+    @app.get("/api/arena/admin/announcements", dependencies=[Depends(_verify_admin_token)])
+    async def admin_list_announcements() -> dict[str, Any]:
+        return arena_hub.list_announcements()
+
+    @app.post("/api/arena/admin/announcements", dependencies=[Depends(_verify_admin_token)])
+    async def admin_send_announcement(payload: AdminAnnouncementRequest) -> dict[str, Any]:
+        try:
+            item = arena_hub.admin_send_announcement(
+                text=payload.text,
+                sender=payload.sender,
+                kind=payload.kind,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "item": item, **arena_hub.list_announcements()}
+
+    @app.post("/api/arena/admin/announcements/clear", dependencies=[Depends(_verify_admin_token)])
+    async def admin_clear_announcements() -> dict[str, Any]:
+        removed = arena_hub.clear_announcements()
+        return {"ok": True, "removed": removed, **arena_hub.list_announcements()}
+
+    @app.put("/api/arena/admin/announcements/settings", dependencies=[Depends(_verify_admin_token)])
+    async def admin_update_megaphone_settings(payload: MegaphoneSettingsRequest) -> dict[str, Any]:
+        settings = arena_hub.update_megaphone_settings(
+            muted=payload.muted,
+            cooldown_sec=payload.cooldown_sec,
+        )
+        return {"ok": True, **settings}
+
+    @app.delete("/api/arena/admin/announcements/{announcement_id}", dependencies=[Depends(_verify_admin_token)])
+    async def admin_delete_announcement(announcement_id: int) -> dict[str, Any]:
+        if not arena_hub.delete_announcement(announcement_id):
+            raise HTTPException(status_code=404, detail=f"Announcement {announcement_id} not found.")
+        return {"ok": True, **arena_hub.list_announcements()}
 
     @app.post("/api/arena/admin/leaderboard/reset", dependencies=[Depends(_verify_admin_token)])
     async def admin_reset_leaderboard(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:

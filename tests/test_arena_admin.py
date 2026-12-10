@@ -224,10 +224,198 @@ def test_arena_admin_routes_and_no_unicode_emojis(tmp_path: Path) -> None:
             assert resp.status_code == 200
             assert "arena_admin.js" in resp.text
 
-    for rel in ("arena_admin.html", "css/arena_admin.css", "js/arena_admin.js"):
+    for rel in ("arena.html", "js/arena_entry.js", "arena_admin.html", "css/arena_admin.css", "js/arena_admin.js"):
         text = (WEB_STATIC_DIR / rel).read_text(encoding="utf-8")
         for ch in text:
             code = ord(ch)
             assert not (code >= 0x1F000 or 0x2600 <= code <= 0x27BF), (
                 f"Disallowed Unicode emoji {ch!r} in {rel}"
             )
+
+
+def _recv_until_type(ws, target_types: set[str], max_reads: int = 16) -> dict:
+    for _ in range(max_reads):
+        msg = ws.receive_json()
+        if msg.get("type") in target_types:
+            return msg
+    raise AssertionError(f"Did not receive any of {target_types} within {max_reads} messages")
+
+
+def test_admin_announcements_mute_revoke_and_clear(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        # Auth protection on new announcement routes
+        assert client.get("/api/arena/admin/announcements").status_code == 401
+        assert client.post("/api/arena/admin/announcements", json={"text": "hi"}).status_code == 401
+
+        # Empty text rejected with 400
+        empty_res = client.post(
+            "/api/arena/admin/announcements",
+            headers=headers,
+            json={"text": "   \n  "},
+        )
+        assert empty_res.status_code == 400
+
+        # Missing announcement delete -> 404
+        assert client.delete("/api/arena/admin/announcements/999", headers=headers).status_code == 404
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_player,
+            client.websocket_connect("/ws/arena/screen") as ws_screen,
+        ):
+            ws_player.send_json({"type": "join", "player_id": "p_ann_1", "nickname": "Tester"})
+            joined = _recv_until_type(ws_player, {"joined"})
+            assert joined["coins"] == 40
+            _recv_until_type(ws_screen, {"screen_snapshot"})
+
+            # Mute megaphone & clamp cooldown_sec
+            set_mute = client.put(
+                "/api/arena/admin/announcements/settings",
+                headers=headers,
+                json={"muted": True, "cooldown_sec": 120.0},
+            )
+            assert set_mute.status_code == 200
+            assert set_mute.json()["muted"] is True
+            assert set_mute.json()["cooldown_sec"] == 60.0
+
+            # Player tries to buy megaphone while muted -> rejected without deducting coins
+            ws_player.send_json({"type": "shop_buy", "item_id": "megaphone", "text": "测试喊话"})
+            shop_res = _recv_until_type(ws_player, {"shop_result"})
+            assert shop_res["ok"] is False
+            assert shop_res["message"] == "当前全服大喇叭已被管理员禁言"
+            assert shop_res["coins"] == 40
+
+            # Unmute & set cooldown to 0
+            set_unmute = client.put(
+                "/api/arena/admin/announcements/settings",
+                headers=headers,
+                json={"muted": False, "cooldown_sec": -5.0},
+            )
+            assert set_unmute.status_code == 200
+            assert set_unmute.json()["muted"] is False
+            assert set_unmute.json()["cooldown_sec"] == 0.0
+
+            # Admin sends announcement
+            send_res = client.post(
+                "/api/arena/admin/announcements",
+                headers=headers,
+                json={"text": "欢迎来到   厚德大道", "sender": "赛场裁判", "kind": "megaphone"},
+            )
+            assert send_res.status_code == 200
+            ann = send_res.json()["item"]
+            ann_id = ann["id"]
+            assert ann["text"] == "欢迎来到 厚德大道"
+            assert ann["sender"] == "赛场裁判"
+
+            ws_ann = _recv_until_type(ws_player, {"global_announcement"})
+            scr_ann = _recv_until_type(ws_screen, {"global_announcement"})
+            assert ws_ann["id"] == ann_id
+            assert scr_ann["id"] == ann_id
+
+            # Overview & list reflect announcements and settings
+            listed = client.get("/api/arena/admin/announcements", headers=headers).json()
+            assert len(listed["items"]) == 1
+            assert listed["muted"] is False
+            assert listed["cooldown_sec"] == 0.0
+
+            ov = client.get("/api/arena/admin/overview", headers=headers).json()
+            assert len(ov["announcements"]) == 1
+            assert ov["megaphone_settings"] == {"muted": False, "cooldown_sec": 0.0}
+
+            # Single delete broadcasts announcement_revoke to player and screen
+            del_res = client.delete(f"/api/arena/admin/announcements/{ann_id}", headers=headers)
+            assert del_res.status_code == 200
+            assert len(del_res.json()["items"]) == 0
+            rev_p = _recv_until_type(ws_player, {"announcement_revoke"})
+            rev_s = _recv_until_type(ws_screen, {"announcement_revoke"})
+            assert rev_p["id"] == ann_id
+            assert rev_s["id"] == ann_id
+
+            # Send two more, then clear all -> broadcasts clear_all
+            client.post("/api/arena/admin/announcements", headers=headers, json={"text": "第一条"})
+            client.post("/api/arena/admin/announcements", headers=headers, json={"text": "第二条", "kind": "bounty"})
+            clr_res = client.post("/api/arena/admin/announcements/clear", headers=headers)
+            assert clr_res.status_code == 200
+            assert clr_res.json()["removed"] == 2
+            rev_all_p = _recv_until_type(ws_player, {"announcement_revoke"})
+            rev_all_s = _recv_until_type(ws_screen, {"announcement_revoke"})
+            assert rev_all_p.get("clear_all") is True
+            assert rev_all_s.get("clear_all") is True
+
+
+def test_admin_player_slots_buffs_coins_and_ws_profile_sync(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws_player:
+            ws_player.send_json({"type": "join", "player_id": "p_sync_1", "nickname": "SyncUser"})
+            _recv_until_type(ws_player, {"joined"})
+
+            # Update coins, bounty, passives (with invalid & overflow), active_card, active_stock, next_match_buffs
+            upd = client.patch(
+                "/api/arena/admin/players/p_sync_1",
+                headers=headers,
+                json={
+                    "coins": 350,
+                    "bounty_coins": 80,
+                    "passives": {
+                        "zone_left": 2,
+                        "zone_right": 5,
+                        "banana_peel": 2,
+                        "zone_vowels": 0,
+                        "fuzzy_pinyin": 1,
+                        "debounce_shield": 3,
+                        "forgive_vowel": 2,
+                    },
+                    "active_card": "banana_peel",
+                    "active_stock": 3,
+                    "next_match_buffs": ["start_rocket", "invalid_buff", "first_shield", "start_rocket"],
+                },
+            )
+            assert upd.status_code == 200
+            player = upd.json()["player"]
+            assert player["coins"] == 350
+            assert player["bounty_coins"] == 80
+            assert player["passives"] == {
+                "zone_left": 2,
+                "zone_right": 3,
+                "fuzzy_pinyin": 1,
+                "debounce_shield": 3,
+            }
+            assert player["active_card"] == "banana_peel"
+            assert player["active_stock"] == 3
+            assert player["next_match_buffs"] == ["start_rocket", "first_shield"]
+
+            sync_msg = _recv_until_type(ws_player, {"profile_sync"})
+            assert sync_msg["coins"] == 350
+            assert sync_msg["bounty_coins"] == 80
+            assert sync_msg["passives"] == player["passives"]
+            assert sync_msg["active_card"] == "banana_peel"
+            assert sync_msg["active_stock"] == 3
+            assert sync_msg["next_match_buffs"] == ["start_rocket", "first_shield"]
+
+            # Overview leaderboard includes next_match_buffs
+            ov = client.get("/api/arena/admin/overview", headers=headers).json()
+            lb_row = next(r for r in ov["leaderboard"] if r["player_id"] == "p_sync_1")
+            assert lb_row["coins"] == 350
+            assert lb_row["bounty_coins"] == 80
+            assert lb_row["next_match_buffs"] == ["start_rocket", "first_shield"]
+
+            # Explicit active_card: null clears both active_card and active_stock
+            clr = client.patch(
+                "/api/arena/admin/players/p_sync_1",
+                headers=headers,
+                json={"active_card": None},
+            )
+            assert clr.status_code == 200
+            assert clr.json()["player"]["active_card"] is None
+            assert clr.json()["player"]["active_stock"] == 0
+
+            sync_clr = _recv_until_type(ws_player, {"profile_sync"})
+            assert sync_clr["active_card"] is None
+            assert sync_clr["active_stock"] == 0

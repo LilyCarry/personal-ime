@@ -2149,6 +2149,7 @@ function resolveEndpoints(epCfg) {
   function spawnFloatingTicker(msg, laneIdx) {
     if (!globalTickerLayer) return;
     const el = document.createElement('div');
+    el.dataset.annId = String(msg.id ?? '');
     const isBounty = msg.kind === 'bounty';
     const isClaimed = msg.kind === 'bounty_claimed';
     el.className = 'ticker-float ' + (isBounty ? 'is-bounty' : (isClaimed ? 'is-claimed' : 'is-megaphone'));
@@ -2470,6 +2471,57 @@ function resolveEndpoints(epCfg) {
 
       case 'global_announcement':
         showGlobalAnnouncement(msg);
+        break;
+
+      case 'announcement_revoke':
+        if (msg.clear_all) {
+          tickerQueue.length = 0;
+          laneFreeAt[0] = 0;
+          laneFreeAt[1] = 0;
+          laneFreeAt[2] = 0;
+          if (tickerDrainTimer) {
+            clearTimeout(tickerDrainTimer);
+            tickerDrainTimer = null;
+          }
+          if (globalTickerLayer) {
+            globalTickerLayer.innerHTML = '';
+          }
+        } else if (msg.id !== undefined && msg.id !== null) {
+          const kept = tickerQueue.filter((item) => item?.id !== msg.id);
+          tickerQueue.length = 0;
+          tickerQueue.push(...kept);
+          if (globalTickerLayer) {
+            globalTickerLayer
+              .querySelectorAll(`[data-ann-id="${msg.id}"]`)
+              .forEach((node) => node.remove());
+          }
+        }
+        break;
+
+      case 'profile_sync':
+        if (typeof msg.nickname === 'string' && msg.nickname) {
+          profile.nickname = msg.nickname;
+          if (document.activeElement !== nicknameInput) {
+            nicknameInput.value = msg.nickname;
+          }
+        }
+        profile.score = Number(msg.score ?? profile.score);
+        profile.coins = Number(msg.coins ?? profile.coins);
+        profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
+        profile.wins = Number(msg.wins ?? profile.wins);
+        profile.losses = Number(msg.losses ?? profile.losses);
+        profile.winStreak = Number(msg.win_streak ?? profile.winStreak);
+        profile.nextMatchBuffs = Array.isArray(msg.next_match_buffs) ? msg.next_match_buffs : [];
+        syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
+        if (match.active) {
+          match.activeStock = Math.max(0, Number(msg.active_stock ?? 0));
+          updateActiveSkillButton();
+        }
+        saveProfile(profile);
+        updateRankBadge();
+        updateCoinDisplay();
+        renderLobbyDeck();
+        if (!modalShop.classList.contains('is-hidden')) updateShopModalState();
         break;
 
       case 'shop_result':

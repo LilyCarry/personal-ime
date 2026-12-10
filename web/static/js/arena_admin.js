@@ -10,6 +10,18 @@ const BOT_PRESETS = {
 
 const TIERS = ["A", "S", "SS", "SSR"];
 
+const BUFF_LABELS = {
+  start_rocket: "起跑火箭",
+  full_charge: "开局满充能",
+  first_shield: "首击免疫盾",
+};
+
+const ANNOUNCEMENT_KIND_META = {
+  megaphone: ["大喇叭", "badge-kind-megaphone"],
+  bounty: ["悬赏通缉", "badge-kind-bounty"],
+  bounty_claimed: ["赏金兑现", "badge-kind-claimed"],
+};
+
 let apiOrigin = "";
 
 async function loadEndpoints() {
@@ -47,6 +59,9 @@ const state = {
   overview: null,
   bots: [],
   config: null,
+  announcements: [],
+  megaphoneSettings: { muted: false, cooldown_sec: 3.0 },
+  megaphoneSettingsSynced: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -173,6 +188,7 @@ function startPolling() {
 function logoutToAuthGate(errorMsg = "") {
   stopPolling();
   state.token = "";
+  state.megaphoneSettingsSynced = false;
   sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   $("console-shell").classList.add("is-hidden");
   $("auth-gate").classList.remove("is-hidden");
@@ -224,11 +240,16 @@ async function refreshLiveData({ silent = false } = {}) {
     ]);
     state.overview = overview;
     state.bots = Array.isArray(botsRes?.bots) ? botsRes.bots : [];
+    state.announcements = Array.isArray(overview?.announcements) ? overview.announcements : [];
+    if (overview?.megaphone_settings) {
+      state.megaphoneSettings = overview.megaphone_settings;
+    }
     renderKpis();
     renderBotsTable();
     renderRoomsTable();
     renderArenaLeaderboard();
     renderLegacyLeaderboard();
+    renderAnnouncementsPanel();
     updateSyncStamp();
     if (!silent) {
       showToast("数据已刷新", "success");
@@ -509,7 +530,7 @@ function renderArenaLeaderboard() {
   $("arena-lb-count").textContent = String(rows.length);
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">暂无在线或历史玩家记录。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">暂无在线或历史玩家记录。</td></tr>';
     return;
   }
 
@@ -517,15 +538,24 @@ function renderArenaLeaderboard() {
     .map((player) => {
       const pid = escapeHtml(player.player_id);
       const nick = escapeHtml(player.nickname);
+      const coinsVal = Number(player.coins ?? 0);
+      const bountyVal = Number(player.bounty_coins ?? 0);
       const passives = player.passives && typeof player.passives === "object" ? player.passives : {};
       const passiveChips = Object.entries(passives).map(
         ([cid, lv]) => `<span class="deck-chip">${escapeHtml(getCardDisplayName(cid))} Lv.${lv}</span>`,
       );
       if (player.active_card) {
+        const stockNum = Math.max(1, Number(player.active_stock ?? 1));
         passiveChips.push(
-          `<span class="deck-chip">[主动] ${escapeHtml(getCardDisplayName(player.active_card))}</span>`,
+          `<span class="deck-chip is-active-chip">[主动] ${escapeHtml(getCardDisplayName(player.active_card))} x${stockNum}</span>`,
         );
       }
+      const nextBuffs = Array.isArray(player.next_match_buffs) ? player.next_match_buffs : [];
+      nextBuffs.forEach((b) => {
+        passiveChips.push(
+          `<span class="deck-chip is-buff-chip">[加成] ${escapeHtml(BUFF_LABELS[b] || b)}</span>`,
+        );
+      });
       const deckHtml = passiveChips.length
         ? `<div class="deck-summary">${passiveChips.join("")}</div>`
         : '<span class="cell-sub">空卡槽</span>';
@@ -541,6 +571,12 @@ function renderArenaLeaderboard() {
             <div class="mono-id">${pid}</div>
           </td>
           <td><strong>${player.score ?? 0}</strong></td>
+          <td>
+            <div class="cell-stack">
+              <span class="cell-main">${coinsVal} 金</span>
+              ${bountyVal > 0 ? `<span class="badge badge-bounty">赏金 ${bountyVal}</span>` : '<span class="cell-sub">赏金 0</span>'}
+            </div>
+          </td>
           <td>${player.wins ?? 0}胜 / ${player.losses ?? 0}负 · ${player.win_streak ?? 0}连胜</td>
           <td>
             <div class="cell-stack">
@@ -551,7 +587,7 @@ function renderArenaLeaderboard() {
           <td>${deckHtml}</td>
           <td>
             <div class="inline-controls">
-              <button type="button" class="btn btn-secondary btn-xs" data-action="player-edit" data-id="${pid}">改分/改胜场</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-action="player-edit" data-id="${pid}">编辑数据/卡槽</button>
               <button type="button" class="btn btn-secondary btn-xs" data-action="player-reset-deck" data-id="${pid}">清空卡槽</button>
               <button type="button" class="btn btn-danger-outline btn-xs" data-action="player-delete" data-id="${pid}">移除</button>
             </div>
@@ -612,6 +648,37 @@ async function resetLeaderboard(target, keepBots, confirmText) {
   }
 }
 
+function populatePlayerModalCardOptions() {
+  const cards = state.config?.cards || [];
+  const passiveCards = cards.filter((c) => c.slot_type === "passive");
+  const activeCards = cards.filter((c) => c.slot_type === "active");
+
+  const passiveOptsHtml =
+    '<option value="">空槽位</option>' +
+    passiveCards
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || c.short_name || c.id)} (${escapeHtml(c.tier || "A")})</option>`,
+      )
+      .join("");
+
+  document.querySelectorAll(".edit-passive-card").forEach((sel) => {
+    sel.innerHTML = passiveOptsHtml;
+  });
+
+  const activeSel = $("edit-player-active-card");
+  if (activeSel) {
+    activeSel.innerHTML =
+      '<option value="">无</option>' +
+      activeCards
+        .map(
+          (c) =>
+            `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || c.short_name || c.id)} (${escapeHtml(c.tier || "S")})</option>`,
+        )
+        .join("");
+  }
+}
+
 function openPlayerModal(playerId) {
   const rows = state.overview?.leaderboard || [];
   const target = rows.find((p) => p.player_id === playerId);
@@ -619,17 +686,99 @@ function openPlayerModal(playerId) {
     showToast("未在当前榜单中找到该玩家", "warn");
     return;
   }
+  populatePlayerModalCardOptions();
+
   $("edit-player-id").value = target.player_id;
   $("edit-player-nickname").value = target.nickname || "";
   $("edit-player-score").value = String(target.score ?? 100);
+  $("edit-player-coins").value = String(target.coins ?? 40);
+  $("edit-player-bounty").value = String(target.bounty_coins ?? 0);
   $("edit-player-wins").value = String(target.wins ?? 0);
   $("edit-player-losses").value = String(target.losses ?? 0);
   $("edit-player-streak").value = String(target.win_streak ?? 0);
+
+  const passiveEntries = Object.entries(target.passives || {}).slice(0, 4);
+  document.querySelectorAll(".edit-passive-card").forEach((sel, idx) => {
+    const entry = passiveEntries[idx];
+    const lvSel = document.querySelector(`.edit-passive-level[data-slot="${sel.dataset.slot}"]`);
+    if (entry) {
+      sel.value = entry[0];
+      if (lvSel) lvSel.value = String(Math.max(1, Math.min(3, Number(entry[1] || 1))));
+    } else {
+      sel.value = "";
+      if (lvSel) lvSel.value = "1";
+    }
+  });
+
+  const activeCardId = target.active_card || "";
+  $("edit-player-active-card").value = activeCardId;
+  $("edit-player-active-stock").value = activeCardId ? String(Math.max(1, Number(target.active_stock ?? 1))) : "0";
+
+  const buffs = Array.isArray(target.next_match_buffs) ? target.next_match_buffs : [];
+  document.querySelectorAll('input[name="edit-next-buff"]').forEach((cb) => {
+    cb.checked = buffs.includes(cb.value);
+  });
+
   $("player-modal-backdrop").classList.remove("is-hidden");
 }
 
 function closePlayerModal() {
   $("player-modal-backdrop").classList.add("is-hidden");
+}
+
+/* ==================== Tab 4: 小喇叭管理 ==================== */
+
+function renderAnnouncementsPanel(syncInputs = false) {
+  const badge = $("megaphone-status-badge");
+  const muted = Boolean(state.megaphoneSettings?.muted);
+  const cooldown = Number(state.megaphoneSettings?.cooldown_sec ?? 3.0);
+  if (badge) {
+    badge.textContent = muted ? `全服禁言中 · 冷却 ${cooldown}s` : `正常发言 · 冷却 ${cooldown}s`;
+    badge.className = `badge ${muted ? "badge-status-offline" : "badge-status-playing"}`;
+  }
+
+  if (!state.megaphoneSettingsSynced || syncInputs) {
+    state.megaphoneSettingsSynced = true;
+    const mutedCb = $("megaphone-muted-checkbox");
+    const cooldownInput = $("megaphone-cooldown-input");
+    if (mutedCb && document.activeElement !== mutedCb) {
+      mutedCb.checked = muted;
+    }
+    if (cooldownInput && document.activeElement !== cooldownInput) {
+      cooldownInput.value = String(cooldown);
+    }
+  }
+
+  const items = state.announcements || [];
+  const countEl = $("announcements-count");
+  if (countEl) countEl.textContent = String(items.length);
+  const tbody = $("announcements-tbody");
+  if (!tbody) return;
+
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">暂无全服广播记录。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = items
+    .map((item) => {
+      const id = Number(item.id ?? 0);
+      const kindMeta = ANNOUNCEMENT_KIND_META[item.kind] || [item.kind || "广播", "badge-status-idle"];
+      return `
+        <tr>
+          <td><span class="mono-id">#${id}</span></td>
+          <td><span class="badge ${kindMeta[1]}">${escapeHtml(kindMeta[0])}</span></td>
+          <td><strong>${escapeHtml(item.sender || "系统广播")}</strong></td>
+          <td>${escapeHtml(item.text || "")}</td>
+          <td>
+            <button type="button" class="btn btn-danger-outline btn-xs" data-action="ann-delete" data-id="${id}">
+              撤回删除
+            </button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
 }
 
 /* ==================== Tab 3: 概率与规则配置 ==================== */
@@ -1302,15 +1451,47 @@ function bindEvents() {
     if (event.target === $("player-modal-backdrop")) closePlayerModal();
   });
 
+  $("edit-player-active-card").addEventListener("change", (event) => {
+    const val = event.target.value;
+    const stockInput = $("edit-player-active-stock");
+    if (!val) {
+      stockInput.value = "0";
+    } else if (Number(stockInput.value || 0) <= 0) {
+      stockInput.value = "1";
+    }
+  });
+
   $("player-edit-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const playerId = $("edit-player-id").value;
+    const passives = {};
+    document.querySelectorAll(".edit-passive-card").forEach((sel) => {
+      const cid = sel.value.trim();
+      if (!cid) return;
+      const lvSel = document.querySelector(`.edit-passive-level[data-slot="${sel.dataset.slot}"]`);
+      const lv = Math.max(1, Math.min(3, Number(lvSel?.value || 1)));
+      passives[cid] = lv;
+    });
+
+    const activeCardVal = $("edit-player-active-card").value.trim();
+    const activeStockVal = Math.max(0, Math.min(5, Number($("edit-player-active-stock").value || 0)));
+    const nextBuffs = [];
+    document.querySelectorAll('input[name="edit-next-buff"]:checked').forEach((cb) => {
+      nextBuffs.push(cb.value);
+    });
+
     const payload = {
       nickname: $("edit-player-nickname").value.trim(),
       score: Math.max(0, Number($("edit-player-score").value || 0)),
+      coins: Math.max(0, Number($("edit-player-coins").value || 0)),
+      bounty_coins: Math.max(0, Number($("edit-player-bounty").value || 0)),
       wins: Math.max(0, Number($("edit-player-wins").value || 0)),
       losses: Math.max(0, Number($("edit-player-losses").value || 0)),
       win_streak: Math.max(0, Number($("edit-player-streak").value || 0)),
+      passives,
+      active_card: activeCardVal && activeStockVal > 0 ? activeCardVal : null,
+      active_stock: activeCardVal && activeStockVal > 0 ? activeStockVal : 0,
+      next_match_buffs: nextBuffs,
     };
     try {
       await apiFetch(`/api/arena/admin/players/${encodeURIComponent(playerId)}`, {
@@ -1318,10 +1499,89 @@ function bindEvents() {
         body: payload,
       });
       closePlayerModal();
-      showToast("玩家数据已更新", "success");
+      showToast("玩家数据与卡槽已更新", "success");
       await refreshLiveData({ silent: true });
     } catch (err) {
       showToast(err.message || "更新玩家数据失败", "error");
+    }
+  });
+
+  // Tab 4: 小喇叭管理
+  $("btn-save-megaphone-settings").addEventListener("click", async () => {
+    const muted = $("megaphone-muted-checkbox").checked;
+    const cooldown_sec = Math.max(0, Math.min(60, Number($("megaphone-cooldown-input").value || 0)));
+    try {
+      const res = await apiFetch("/api/arena/admin/announcements/settings", {
+        method: "PUT",
+        body: { muted, cooldown_sec },
+      });
+      state.megaphoneSettings = {
+        muted: Boolean(res?.muted),
+        cooldown_sec: Number(res?.cooldown_sec ?? cooldown_sec),
+      };
+      renderAnnouncementsPanel(true);
+      showToast("大喇叭设置已保存", "success");
+    } catch (err) {
+      showToast(err.message || "保存大喇叭设置失败", "error");
+    }
+  });
+
+  $("announcement-send-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const sender = $("megaphone-sender-input").value.trim() || "系统广播";
+    const kind = $("megaphone-kind-select").value;
+    const text = $("megaphone-text-input").value.trim();
+    if (!text) {
+      showToast("请输入广播内容", "warn");
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/arena/admin/announcements", {
+        method: "POST",
+        body: { sender, kind, text },
+      });
+      $("megaphone-text-input").value = "";
+      if (Array.isArray(res?.items)) {
+        state.announcements = res.items;
+        renderAnnouncementsPanel();
+      }
+      showToast("全服广播已发送", "success");
+      await refreshLiveData({ silent: true });
+    } catch (err) {
+      showToast(err.message || "发送全服广播失败", "error");
+    }
+  });
+
+  $("btn-clear-announcements").addEventListener("click", async () => {
+    if (!window.confirm("确认一键清空全部全服广播并撤回客户端浮动弹幕吗？")) return;
+    try {
+      const res = await apiFetch("/api/arena/admin/announcements/clear", { method: "POST" });
+      state.announcements = Array.isArray(res?.items) ? res.items : [];
+      renderAnnouncementsPanel();
+      showToast(`已清空 ${res?.removed ?? 0} 条广播记录`, "success");
+      await refreshLiveData({ silent: true });
+    } catch (err) {
+      showToast(err.message || "清空广播失败", "error");
+    }
+  });
+
+  $("announcements-tbody").addEventListener("click", async (event) => {
+    const btn = event.target.closest('button[data-action="ann-delete"]');
+    if (!btn) return;
+    const annId = Number(btn.dataset.id);
+    if (!annId) return;
+    try {
+      const res = await apiFetch(`/api/arena/admin/announcements/${annId}`, {
+        method: "DELETE",
+      });
+      if (Array.isArray(res?.items)) {
+        state.announcements = res.items;
+        renderAnnouncementsPanel();
+      }
+      showToast(`已撤回广播 #${annId}`, "success");
+      await refreshLiveData({ silent: true });
+    } catch (err) {
+      showToast(err.message || "撤回广播失败", "error");
     }
   });
 

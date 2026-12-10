@@ -480,6 +480,8 @@ class ArenaHub:
         self.screens: dict[str, ScreenClient] = {}
         self.announcements: deque[dict[str, Any]] = deque(maxlen=15)
         self._announcement_seq = 0
+        self.megaphone_muted = False
+        self.megaphone_cooldown_sec = 3.0
 
         self._tick_task: asyncio.Task[None] | None = None
         self._running = False
@@ -652,6 +654,7 @@ class ArenaHub:
                     "passives": dict(p.passives),
                     "active_card": p.active_card,
                     "active_stock": p.active_stock,
+                    "next_match_buffs": list(p.next_match_buffs),
                 }
             )
         return out
@@ -2028,6 +2031,13 @@ class ArenaHub:
             pending_broadcast: tuple[str, str, str, dict[str, Any] | None, bool] | None = None
 
             if item_id == "megaphone":
+                if self.megaphone_muted:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "当前全服大喇叭已被管理员禁言"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
                 clean_text = " ".join(str(msg.get("text", "")).split())[:28]
                 if not clean_text:
                     self._enqueue(
@@ -2036,10 +2046,11 @@ class ArenaHub:
                         droppable=False,
                     )
                     return conn_player_id
-                if (now - session.last_megaphone_at) < 3.0:
+                if self.megaphone_cooldown_sec > 0 and (now - session.last_megaphone_at) < self.megaphone_cooldown_sec:
+                    remain = max(0.1, round(self.megaphone_cooldown_sec - (now - session.last_megaphone_at), 1))
                     self._enqueue(
                         session,
-                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "大喇叭冷却中，3秒后再发"}),
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": f"大喇叭冷却中，{remain:g}秒后再发"}),
                         droppable=False,
                     )
                     return conn_player_id
@@ -2278,6 +2289,8 @@ class ArenaHub:
             "enabled": bot.enabled,
             "status": sess.status if (sess and bot.enabled) else "offline",
             "score": sess.score if sess else 100,
+            "coins": sess.coins if sess else 40,
+            "bounty_coins": sess.bounty_coins if sess else 0,
             "wins": sess.wins if sess else 0,
             "losses": sess.losses if sess else 0,
             "win_streak": sess.win_streak if sess else 0,
@@ -2285,6 +2298,7 @@ class ArenaHub:
             "passives": dict(sess.passives) if sess else {},
             "active_card": sess.active_card if sess else None,
             "active_stock": sess.active_stock if sess else 0,
+            "next_match_buffs": list(sess.next_match_buffs) if sess else [],
         }
 
     def list_bots(self) -> list[dict[str, Any]]:
@@ -2423,7 +2437,108 @@ class ArenaHub:
             "stats": self.get_stats(),
             "leaderboard": self._build_leaderboard(200),
             "active_rooms": rooms_list,
+            "announcements": list(reversed(list(self.announcements))),
+            "megaphone_settings": {
+                "muted": self.megaphone_muted,
+                "cooldown_sec": self.megaphone_cooldown_sec,
+            },
         }
+
+    def list_announcements(self) -> dict[str, Any]:
+        return {
+            "items": list(reversed(list(self.announcements))),
+            "muted": self.megaphone_muted,
+            "cooldown_sec": self.megaphone_cooldown_sec,
+        }
+
+    def admin_send_announcement(
+        self,
+        *,
+        text: str,
+        sender: str = "系统广播",
+        kind: str = "megaphone",
+    ) -> dict[str, Any]:
+        clean_text = " ".join(str(text).split())[:60]
+        if not clean_text:
+            raise ValueError("Announcement text cannot be empty")
+        if kind not in ("megaphone", "bounty", "bounty_claimed"):
+            raise ValueError("Invalid announcement kind")
+        clean_sender = " ".join(str(sender or "系统广播").split())[:16] or "系统广播"
+        self._broadcast_announcement(kind, clean_sender[:16], clean_text)
+        return dict(self.announcements[-1])
+
+    def delete_announcement(self, announcement_id: int) -> bool:
+        found = False
+        kept: list[dict[str, Any]] = []
+        for item in self.announcements:
+            if item.get("id") == announcement_id and not found:
+                found = True
+            else:
+                kept.append(item)
+        if not found:
+            return False
+        self.announcements.clear()
+        self.announcements.extend(kept)
+        raw = _json_dumps({"type": "announcement_revoke", "id": announcement_id})
+        for sess in list(self.players.values()):
+            if sess.ws is not None:
+                self._enqueue(sess, raw, droppable=False)
+        for screen in list(self.screens.values()):
+            self._enqueue(screen, raw, droppable=False)
+        return True
+
+    def clear_announcements(self) -> int:
+        removed = len(self.announcements)
+        self.announcements.clear()
+        raw = _json_dumps({"type": "announcement_revoke", "clear_all": True})
+        for sess in list(self.players.values()):
+            if sess.ws is not None:
+                self._enqueue(sess, raw, droppable=False)
+        for screen in list(self.screens.values()):
+            self._enqueue(screen, raw, droppable=False)
+        return removed
+
+    def update_megaphone_settings(
+        self,
+        *,
+        muted: bool | None = None,
+        cooldown_sec: float | None = None,
+    ) -> dict[str, Any]:
+        if muted is not None:
+            self.megaphone_muted = bool(muted)
+        if cooldown_sec is not None:
+            self.megaphone_cooldown_sec = round(max(0.0, min(60.0, float(cooldown_sec))), 2)
+        return {
+            "muted": self.megaphone_muted,
+            "cooldown_sec": self.megaphone_cooldown_sec,
+        }
+
+    def _push_player_profile_sync(self, sess: PlayerSession) -> None:
+        if sess.ws is not None:
+            self._enqueue(
+                sess,
+                _json_dumps(
+                    {
+                        "type": "profile_sync",
+                        "nickname": sess.nickname,
+                        "score": sess.score,
+                        "coins": sess.coins,
+                        "bounty_coins": sess.bounty_coins,
+                        "wins": sess.wins,
+                        "losses": sess.losses,
+                        "win_streak": sess.win_streak,
+                        "passives": dict(sess.passives),
+                        "active_card": sess.active_card,
+                        "active_stock": sess.active_stock,
+                        "next_match_buffs": list(sess.next_match_buffs),
+                    }
+                ),
+                droppable=False,
+            )
+        lobby_json = self._build_lobby_snapshot_json()
+        for p in list(self.players.values()):
+            if p.ws is not None and p.status in ("idle", "matching"):
+                self._enqueue(p, lobby_json, droppable=True)
 
     def update_player(self, player_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         sess = self.players.get(player_id)
@@ -2451,12 +2566,69 @@ class ArenaHub:
             sess.passives.clear()
             sess.active_card = None
             sess.active_stock = 0
+        if "passives" in updates and isinstance(updates["passives"], dict):
+            max_slots = int(getattr(self, "max_passive_slots", 4))
+            max_lv = int(getattr(self, "max_card_level", 3))
+            new_passives: dict[str, int] = {}
+            for raw_cid, raw_lv in updates["passives"].items():
+                cid = str(raw_cid).strip()
+                card = self.cards_by_id.get(cid)
+                if not card or card.get("slot_type") != "passive":
+                    continue
+                try:
+                    lv = int(raw_lv)
+                except (TypeError, ValueError):
+                    continue
+                if lv <= 0:
+                    continue
+                new_passives[cid] = max(1, min(max_lv, lv))
+                if len(new_passives) >= max_slots:
+                    break
+            sess.passives = new_passives
+        if "active_card" in updates:
+            raw_active = updates["active_card"]
+            cid = str(raw_active).strip() if raw_active is not None else ""
+            if not cid:
+                sess.active_card = None
+                sess.active_stock = 0
+            else:
+                card = self.cards_by_id.get(cid)
+                if card and card.get("slot_type") == "active":
+                    sess.active_card = cid
+                    if "active_stock" not in updates and sess.active_stock <= 0:
+                        sess.active_stock = 1
+        if "active_stock" in updates and updates["active_stock"] is not None:
+            try:
+                stock_val = max(0, min(MAX_ACTIVE_STOCK, int(updates["active_stock"])))
+            except (TypeError, ValueError):
+                stock_val = sess.active_stock
+            if stock_val <= 0 or sess.active_card is None:
+                sess.active_card = None
+                sess.active_stock = 0
+            else:
+                sess.active_stock = stock_val
+        elif sess.active_card is None:
+            sess.active_stock = 0
+        if "next_match_buffs" in updates and isinstance(updates["next_match_buffs"], list):
+            allowed_buffs = ("start_rocket", "full_charge", "first_shield")
+            seen_buffs: set[str] = set()
+            cleaned_buffs: list[str] = []
+            for raw_b in updates["next_match_buffs"]:
+                b = str(raw_b).strip()
+                if b in allowed_buffs and b not in seen_buffs:
+                    seen_buffs.add(b)
+                    cleaned_buffs.append(b)
+            sess.next_match_buffs = cleaned_buffs
+
+        self._push_player_profile_sync(sess)
         rank_idx, _ = self._player_rank(player_id)
         return {
             "rank": rank_idx,
             "player_id": sess.player_id,
             "nickname": sess.nickname,
             "score": sess.score,
+            "coins": sess.coins,
+            "bounty_coins": sess.bounty_coins,
             "wins": sess.wins,
             "losses": sess.losses,
             "win_streak": sess.win_streak,
@@ -2465,6 +2637,7 @@ class ArenaHub:
             "passives": dict(sess.passives),
             "active_card": sess.active_card,
             "active_stock": sess.active_stock,
+            "next_match_buffs": list(sess.next_match_buffs),
         }
 
     def delete_player(self, player_id: str) -> bool:

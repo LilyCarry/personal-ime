@@ -214,15 +214,16 @@ def test_arena_shop_megaphone_bounty_buff_and_card_buy(tmp_path: Path, monkeypat
             fail_res = _recv_until_type(ws_buyer, {"shop_result"})
             assert fail_res["ok"] is False
 
-            # Megaphone broadcasts global_announcement to all players
-            ws_buyer.send_json({"type": "shop_buy", "item_id": "megaphone", "text": "厚德大道见真章"})
+            # Megaphone broadcasts global_announcement to all players with monotonic id & single-line text
+            ws_buyer.send_json({"type": "shop_buy", "item_id": "megaphone", "text": "厚德大道\n  见真章"})
             mega_res = _recv_until_type(ws_buyer, {"shop_result"})
             assert mega_res["ok"] is True
             assert mega_res["coins"] == 20
             ann_b = _recv_until_type(ws_buyer, {"global_announcement"})
             ann_t = _recv_until_type(ws_target, {"global_announcement"})
             assert ann_b["kind"] == "megaphone"
-            assert ann_t["text"] == "厚德大道见真章"
+            assert isinstance(ann_b["id"], int) and ann_b["id"] >= 1
+            assert ann_t["text"] == "厚德大道 见真章"
 
             # Grant buyer more coins via admin to test bounty + direct card
             upd = client.patch(
@@ -428,3 +429,91 @@ def test_arena_bot_consumes_active_stock_and_obeys_cooldown() -> None:
     assert sess.active_stock == 0
     assert sess.active_card is None
     assert room.chaos_count == 2
+
+
+def test_arena_active_tier_merge_downgrade_and_reject(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "tiermerge.db")
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws:
+            ws.send_json({"type": "join", "player_id": "p_tier", "nickname": "TierTester"})
+            _recv_until_type(ws, {"joined"})
+
+            upd = client.patch(
+                "/api/arena/admin/players/p_tier",
+                headers={"X-Admin-Token": "test-secret"},
+                json={"coins": 1000},
+            )
+            assert upd.status_code == 200
+
+            # 1. Equip S-tier banana_peel (stock=1)
+            ws.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            r1 = _recv_until_type(ws, {"shop_result"})
+            assert r1["ok"] is True
+            assert r1["active_card"] == "banana_peel"
+            assert r1["active_stock"] == 1
+
+            # 2. Same-tier S (faulty_key) with active_mode="merge" -> keeps banana_peel, stock 2
+            ws.send_json({"type": "shop_buy", "item_id": "buy_faulty_key", "active_mode": "merge"})
+            r2 = _recv_until_type(ws, {"shop_result"})
+            assert r2["ok"] is True
+            assert r2["active_card"] == "banana_peel"
+            assert r2["active_stock"] == 2
+
+            # 3. Higher-tier SSR (blackout_caps) with active_mode="merge" -> downgrade-stacks onto S banana_peel, stock 3
+            ws.send_json({"type": "shop_buy", "item_id": "buy_blackout_caps", "active_mode": "merge"})
+            r3 = _recv_until_type(ws, {"shop_result"})
+            assert r3["ok"] is True
+            assert r3["active_card"] == "banana_peel"
+            assert r3["active_stock"] == 3
+
+            # 4. Same-tier draft_pick merge -> stock 4
+            ws.send_json({"type": "draft_pick", "card_id": "faulty_key", "active_mode": "merge"})
+            d1 = _recv_until_type(ws, {"draft_confirmed"})
+            assert d1["active_card"] == "banana_peel"
+            assert d1["active_stock"] == 4
+
+            # 5. Higher-tier draft_pick downgrade-merge -> stock 5 (max)
+            ws.send_json({"type": "draft_pick", "card_id": "shared_fever", "active_mode": "merge"})
+            d2 = _recv_until_type(ws, {"draft_confirmed"})
+            assert d2["active_card"] == "banana_peel"
+            assert d2["active_stock"] == 5
+
+            # 6. Full stack (5/5) different same/higher tier merge in shop is rejected without deducting coins
+            coins_before = r3["coins"]
+            ws.send_json({"type": "shop_buy", "item_id": "buy_key_swap", "active_mode": "merge"})
+            r_full = _recv_until_type(ws, {"shop_result"})
+            assert r_full["ok"] is False
+            assert r_full["coins"] == coins_before
+            assert r_full["active_stock"] == 5
+
+            # 7. Replace with SSR blackout_caps (stock resets to 1)
+            ws.send_json({"type": "shop_buy", "item_id": "buy_blackout_caps", "active_mode": "replace"})
+            r4 = _recv_until_type(ws, {"shop_result"})
+            assert r4["ok"] is True
+            assert r4["active_card"] == "blackout_caps"
+            assert r4["active_stock"] == 1
+            coins_after_ssr = r4["coins"]
+
+            # 8. Holding SSR: merging SS or S in shop MUST fail without deducting coins
+            for low_item in ("buy_key_swap", "buy_banana_peel"):
+                ws.send_json({"type": "shop_buy", "item_id": low_item, "active_mode": "merge"})
+                r_rej = _recv_until_type(ws, {"shop_result"})
+                assert r_rej["ok"] is False
+                assert r_rej["coins"] == coins_after_ssr
+                assert r_rej["active_card"] == "blackout_caps"
+                assert r_rej["active_stock"] == 1
+
+            # 9. Draft lower-tier with forged active_mode="merge" cannot increment SSR stock -> replaces cleanly
+            ws.send_json({"type": "draft_pick", "card_id": "dialect_drop", "active_mode": "merge"})
+            d_low = _recv_until_type(ws, {"draft_confirmed"})
+            assert d_low["active_card"] == "dialect_drop"
+            assert d_low["active_stock"] == 1
+
+            # 10. Shop replace from SSR/SS back to S works
+            ws.send_json({"type": "shop_buy", "item_id": "buy_banana_peel", "active_mode": "replace"})
+            r_rep = _recv_until_type(ws, {"shop_result"})
+            assert r_rep["ok"] is True
+            assert r_rep["active_card"] == "banana_peel"
+            assert r_rep["active_stock"] == 1

@@ -84,6 +84,36 @@ def test_arena_cards_catalog_integrity() -> None:
             assert max_lv in card["levels"]
 
     assert tiers_seen == set(VALID_TIERS)
+    dialect_card = next(c for c in cards if c["id"] == "dialect_drop")
+    assert dialect_card["name"] == "乱字空投"
+    assert dialect_card["short_name"] == "乱字"
+
+
+def test_arena_word_bank_integrity() -> None:
+    import re
+
+    wb = _load_json("word_bank.json")
+    normal = wb.get("normal", [])
+    chaos = wb.get("chaos", [])
+    chunks = wb.get("chaos_chunks", [])
+
+    assert len(normal) >= 70
+    assert len(chaos) >= 40
+    assert len(chunks) >= 20
+
+    seen_hanzi: set[str] = set()
+    for section_name, entries in (("normal", normal), ("chaos", chaos)):
+        for entry in entries:
+            hanzi = entry["hanzi"]
+            syls = entry["syllables"]
+            assert hanzi and hanzi not in seen_hanzi, f"Duplicate or empty hanzi in {section_name}: {hanzi!r}"
+            seen_hanzi.add(hanzi)
+            assert len(syls) == len(hanzi), f"Length mismatch for {hanzi}: {len(hanzi)} vs {len(syls)}"
+            for syl in syls:
+                assert re.fullmatch(r"[a-z]+", syl), f"Invalid syllable {syl!r} in {hanzi}"
+
+    for pair in chunks:
+        assert len(pair) == 2 and len(pair[0]) == 1 and re.fullmatch(r"[a-z]+", pair[1])
 
 
 def test_arena_drop_rates_and_rubber_banding() -> None:

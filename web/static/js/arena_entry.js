@@ -7,6 +7,7 @@ const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
 const MAX_ACTIVE_STOCK = 5;
 const ACTIVE_CAST_COOLDOWN_MS = 6000;
+const TIER_RANK = { A: 1, S: 2, SS: 3, SSR: 4 };
 
 const KB_ROWS = [
   ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
@@ -37,7 +38,7 @@ const ZONES = {
   }
 };
 
-const WORD_BANK = [
+const FALLBACK_WORD_BANK = [
   { hanzi: '厚德大道', syllables: ['hou', 'de', 'da', 'dao'] },
   { hanzi: '十分丝滑', syllables: ['shi', 'fen', 'si', 'hua'] },
   { hanzi: '警察抓小偷', syllables: ['jing', 'cha', 'zhua', 'xiao', 'tou'] },
@@ -50,28 +51,38 @@ const WORD_BANK = [
   { hanzi: '快跑别回头', syllables: ['kuai', 'pao', 'bie', 'hui', 'tou'] }
 ];
 
-const DIALECT_CHAOS_POOL = [
+const FALLBACK_CHAOS_BANK = [
   { hanzi: '黑化肥发灰会挥发', syllables: ['hei', 'hua', 'fei', 'fa', 'hui', 'hui', 'hui', 'fa'] },
   { hanzi: '红鲤鱼与绿鲤鱼与驴', syllables: ['hong', 'li', 'yu', 'yu', 'lv', 'li', 'yu', 'yu', 'lv'] },
-  { hanzi: '弄啥嘞中不中', syllables: ['nong', 'sha', 'lei', 'zhong', 'bu', 'zhong'] },
   { hanzi: '扁担长板凳宽', syllables: ['bian', 'dan', 'chang', 'ban', 'deng', 'kuan'] },
   { hanzi: '四是四十是十', syllables: ['si', 'shi', 'si', 'shi', 'shi', 'shi'] },
-  { hanzi: '兜里揣着仨枣儿', syllables: ['dou', 'li', 'chuai', 'zhe', 'sa', 'zao', 'er'] },
   { hanzi: '八百标兵奔北坡', syllables: ['ba', 'bai', 'biao', 'bing', 'ben', 'bei', 'po'] },
   { hanzi: '刘奶奶找牛奶奶', syllables: ['liu', 'nai', 'nai', 'zhao', 'niu', 'nai', 'nai'] }
 ];
 
-function buildChaosDialectWord() {
-  if (Math.random() < 0.72) {
-    return DIALECT_CHAOS_POOL[Math.floor(Math.random() * DIALECT_CHAOS_POOL.length)];
+const FALLBACK_CHAOS_CHUNKS = [
+  ['撞', 'zhuang'],
+  ['窗', 'chuang'],
+  ['霜', 'shuang'],
+  ['虐', 'nve'],
+  ['略', 'lve'],
+  ['窘', 'jiong'],
+  ['穷', 'qiong'],
+  ['熊', 'xiong'],
+  ['蹿', 'cuan'],
+  ['攥', 'zuan']
+];
+
+function buildShuffledIndices(len) {
+  const arr = [];
+  for (let i = 0; i < len; i++) arr.push(i);
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
   }
-  const chunks = ['zhuang', 'chuang', 'shuang', 'nve', 'lve', 'jiong', 'qiong', 'xiong', 'cuan', 'zuo'];
-  const count = 5 + Math.floor(Math.random() * 3);
-  const picked = [];
-  for (let i = 0; i < count; i++) {
-    picked.push(chunks[Math.floor(Math.random() * chunks.length)]);
-  }
-  return { hanzi: '方言乱码突袭!', syllables: picked };
+  return arr;
 }
 
 const SWAP_PAIRS_FIVE = [
@@ -208,31 +219,59 @@ function resolveEndpoints(epCfg) {
   const epCfg = await loadJson('/static/arena/config/endpoints.json?v=1').catch(() => ({}));
   const { apiOrigin, wsOrigin } = resolveEndpoints(epCfg);
 
-  const [publicCfgRes, mapCfg, themeCfg] = await Promise.all([
+  const [publicCfgRes, mapCfg, themeCfg, wordBankCfg] = await Promise.all([
     loadJson(`${apiOrigin}/api/arena/public-config`).catch(async () => {
       const [rules, cardsObj] = await Promise.all([
-        loadJson('/static/arena/config/rules.json'),
-        loadJson('/static/arena/config/cards.json')
+        loadJson('/static/arena/config/rules.json?v=2'),
+        loadJson('/static/arena/config/cards.json?v=2')
       ]);
       return { rules, cards: cardsObj.cards };
     }),
     loadJson('/static/arena/config/map_houde.json'),
-    loadJson('/static/arena/config/theme.json')
+    loadJson('/static/arena/config/theme.json'),
+    loadJson('/static/arena/config/word_bank.json?v=1').catch(() => ({}))
   ]);
+
+  const normalWordBank = Array.isArray(wordBankCfg?.normal) && wordBankCfg.normal.length
+    ? wordBankCfg.normal
+    : FALLBACK_WORD_BANK;
+  const chaosWordBank = Array.isArray(wordBankCfg?.chaos) && wordBankCfg.chaos.length
+    ? wordBankCfg.chaos
+    : FALLBACK_CHAOS_BANK;
+  const chaosChunks = Array.isArray(wordBankCfg?.chaos_chunks) && wordBankCfg.chaos_chunks.length
+    ? wordBankCfg.chaos_chunks
+    : FALLBACK_CHAOS_CHUNKS;
+
+  function buildChaosWord() {
+    if (Math.random() < 0.75) {
+      return chaosWordBank[Math.floor(Math.random() * chaosWordBank.length)];
+    }
+    const count = 5 + Math.floor(Math.random() * 3);
+    let hanzi = '';
+    const syllables = [];
+    for (let i = 0; i < count; i++) {
+      const pair = chaosChunks[Math.floor(Math.random() * chaosChunks.length)];
+      hanzi += pair[0];
+      syllables.push(pair[1]);
+    }
+    return { hanzi, syllables };
+  }
 
   const rulesCfg = publicCfgRes.rules;
   const cardsList = Array.isArray(publicCfgRes.cards) ? publicCfgRes.cards : [];
   const shopCatalog = Array.isArray(publicCfgRes.shop) ? publicCfgRes.shop : [];
   const cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
+  function getCardTierRank(cardOrId) {
+    const card = typeof cardOrId === 'string' ? cardById[cardOrId] : cardOrId;
+    return TIER_RANK[String(card?.tier || 'A').toUpperCase()] || 1;
+  }
   const mapAdapter = createMapAdapter(mapCfg, themeCfg);
   const profile = loadProfile();
 
   // DOM Elements
   const wxBanner = document.getElementById('wx-banner');
   const btnWxClose = document.getElementById('btn-wx-close');
-  const globalTicker = document.getElementById('global-ticker');
-  const tickerTag = document.getElementById('ticker-tag');
-  const tickerText = document.getElementById('ticker-text');
+  const globalTickerLayer = document.getElementById('global-ticker-layer');
   const onlinePill = document.getElementById('online-pill');
   const wsStatusPill = document.getElementById('ws-status-pill');
   const views = {
@@ -315,6 +354,11 @@ function resolveEndpoints(epCfg) {
   const draftCountdownFill = document.getElementById('draft-countdown-fill');
   const draftMiniKb = document.getElementById('draft-mini-kb');
   const draftStatusText = document.getElementById('draft-status-text');
+  const draftActiveChoice = document.getElementById('draft-active-choice');
+  const draftActiveChoiceTitle = document.getElementById('draft-active-choice-title');
+  const btnDraftActiveMerge = document.getElementById('btn-draft-active-merge');
+  const btnDraftActiveReplace = document.getElementById('btn-draft-active-replace');
+  const btnDraftActiveCancel = document.getElementById('btn-draft-active-cancel');
   const btnDraftSkip = document.getElementById('btn-draft-skip');
   const btnDraftRematch = document.getElementById('btn-draft-rematch');
   const btnDraftLobby = document.getElementById('btn-draft-lobby');
@@ -378,11 +422,50 @@ function resolveEndpoints(epCfg) {
     transientTimers = [];
   }
 
+  // 触感震动引擎：Android 22ms 短脉冲 + 节流防取消 + 首次手势抬起补震，iOS 17.4+ switch 触感兜底（全程无声）
+  const iosHapticLabel = document.createElement('label');
+  iosHapticLabel.setAttribute('aria-hidden', 'true');
+  iosHapticLabel.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;';
+  const iosHapticSwitch = document.createElement('input');
+  iosHapticSwitch.type = 'checkbox';
+  iosHapticSwitch.setAttribute('switch', '');
+  iosHapticSwitch.tabIndex = -1;
+  iosHapticLabel.appendChild(iosHapticSwitch);
+  document.body.appendChild(iosHapticLabel);
+
+  let lastVibrateAt = 0;
+  let pendingAndroidVibrateMs = 0;
+  let pendingIosHaptic = false;
+
   function vibrateHit() {
-    if (rulesCfg.input_feedback?.vibrate_on_hit_ms > 0 && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(rulesCfg.input_feedback.vibrate_on_hit_ms);
+    const ms = Number(rulesCfg.input_feedback?.vibrate_on_hit_ms ?? 22);
+    if (ms <= 0) return;
+    const now = performance.now();
+    if (now - lastVibrateAt < 28) return;
+    lastVibrateAt = now;
+    if (typeof navigator.vibrate === 'function') {
+      try {
+        const ok = navigator.vibrate(ms);
+        if (!ok) pendingAndroidVibrateMs = ms;
+      } catch (_) {}
+    } else {
+      pendingIosHaptic = true;
     }
   }
+
+  function flushPendingVibrate() {
+    if (pendingAndroidVibrateMs > 0 && typeof navigator.vibrate === 'function') {
+      const ms = pendingAndroidVibrateMs;
+      pendingAndroidVibrateMs = 0;
+      try { navigator.vibrate(ms); } catch (_) {}
+    }
+    if (pendingIosHaptic) {
+      pendingIosHaptic = false;
+      try { iosHapticLabel.click(); } catch (_) {}
+    }
+  }
+  window.addEventListener('pointerup', flushPendingVibrate, { passive: true });
+  window.addEventListener('touchend', flushPendingVibrate, { passive: true });
 
   function resizeActiveCanvases() {
     requestAnimationFrame(() => {
@@ -398,6 +481,9 @@ function resolveEndpoints(epCfg) {
       document.activeElement.blur();
     }
     currentView = name;
+    if (globalTickerLayer) {
+      globalTickerLayer.classList.toggle('is-in-match', name === 'match');
+    }
     Object.entries(views).forEach(([k, el]) => el.classList.toggle('is-active', k === name));
     resizeActiveCanvases();
   }
@@ -920,6 +1006,7 @@ function resolveEndpoints(epCfg) {
     targetThiefS: 0.23,
     remainSec: 60,
     wordIdx: 0,
+    wordOrder: [],
     syllables: [],
     curS: 0,
     curC: 0,
@@ -1065,7 +1152,14 @@ function resolveEndpoints(epCfg) {
   }
 
   function loadWord(idx, customWord = null) {
-    const w = customWord || WORD_BANK[idx % WORD_BANK.length];
+    let w = customWord;
+    if (!w) {
+      if (!match.wordOrder.length) {
+        match.wordOrder = buildShuffledIndices(normalWordBank.length);
+      }
+      const mappedIdx = match.wordOrder[idx % match.wordOrder.length];
+      w = normalWordBank[mappedIdx] || FALLBACK_WORD_BANK[0];
+    }
     match.syllables = w.syllables.slice();
     match.curS = 0;
     match.curC = 0;
@@ -1203,7 +1297,8 @@ function resolveEndpoints(epCfg) {
     }
     if (match.curS >= match.syllables.length) {
       match.wordIdx += 1;
-      loadWord(match.wordIdx);
+      const inChaosWindow = performance.now() < match.dialectUntil;
+      loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
       wordCompleted = true;
     } else {
       const autoLv = getPassiveLv('auto_complete');
@@ -1409,7 +1504,8 @@ function resolveEndpoints(epCfg) {
     match.targetPoliceS = pS;
     match.targetThiefS = tS;
     match.remainSec = Number(msg.remain_sec ?? msg.duration_sec ?? rulesCfg.match?.round_duration_sec ?? 60);
-    match.wordIdx = Math.floor(Math.random() * WORD_BANK.length);
+    match.wordOrder = buildShuffledIndices(normalWordBank.length);
+    match.wordIdx = 0;
     match.combo = 0;
     match.hits = 0;
     match.sentHits = myRole === 'police' ? Number(msg.police_hits ?? 0) : Number(msg.thief_hits ?? 0);
@@ -1525,8 +1621,8 @@ function resolveEndpoints(epCfg) {
       }
     } else if (cid === 'dialect_drop') {
       match.dialectUntil = now + 5000;
-      loadWord(match.wordIdx, buildChaosDialectWord());
-      matchToast.textContent = `${match.oppName} 空投无规律方言怪句 + 减速 5s!`;
+      loadWord(match.wordIdx, buildChaosWord());
+      matchToast.textContent = `${match.oppName} 空投乱字怪句 + 减速 5s!`;
     } else if (cid === 'ai_instant_word') {
       matchToast.textContent = `${match.oppName} 触发 AI 秒词火箭冲刺 11m!`;
     }
@@ -1549,7 +1645,8 @@ function resolveEndpoints(epCfg) {
         match.autoStartAt = 0;
         matchAutoFill.style.width = '0%';
         match.wordIdx += 1;
-        loadWord(match.wordIdx);
+        const inChaosWindow = now < match.dialectUntil;
+        loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
         match.sentHits += 1;
         const finS = mapAdapter.finishS || 0.94;
         const spanS = Math.max(0.1, finS - 0.08);
@@ -1635,8 +1732,14 @@ function resolveEndpoints(epCfg) {
     canPick: false,
     pickedIdx: -1,
     awaitingReplace: null,
+    awaitingActiveChoice: null,
     keyEls: {}
   };
+
+  function closeDraftActiveChoice() {
+    draftState.awaitingActiveChoice = null;
+    if (draftActiveChoice) draftActiveChoice.classList.add('is-hidden');
+  }
 
   function buildDraftMiniKb() {
     draftMiniKb.innerHTML = '';
@@ -1700,6 +1803,7 @@ function resolveEndpoints(epCfg) {
     draftState.canPick = false;
     draftState.pickedIdx = -1;
     draftState.awaitingReplace = null;
+    closeDraftActiveChoice();
     draftCountdownFill.style.width = '100%';
     Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
 
@@ -1735,13 +1839,28 @@ function resolveEndpoints(epCfg) {
       const entries = draftState.cards.map((card, idx) => {
         const style = themeCfg.card_tiers[card.tier] || themeCfg.card_tiers.A;
         const nextLv = Number(card.next_level || 1);
-        const isSameActive = card.slot_type === 'active' && profile.slots.active?.id === card.id;
-        const curActiveStock = isSameActive ? Number(profile.slots.active?.stock ?? 0) : 0;
-        const slotTag = card.slot_type === 'passive' && nextLv > 1
-          ? `升Lv${nextLv}`
-          : (card.slot_type === 'passive'
-            ? '被动'
-            : (isSameActive ? (curActiveStock >= MAX_ACTIVE_STOCK ? `已满x${MAX_ACTIVE_STOCK}` : '囤货+1') : '主动'));
+        const curActive = profile.slots.active;
+        const curStock = Number(curActive?.stock ?? 0);
+        const hasActive = Boolean(curActive && curStock > 0);
+        const isSameActive = hasActive && curActive.id === card.id;
+        let slotTag = '主动';
+        if (card.slot_type === 'passive') {
+          slotTag = nextLv > 1 ? `升Lv${nextLv}` : '被动';
+        } else if (isSameActive) {
+          slotTag = curStock >= MAX_ACTIVE_STOCK ? `已满x${MAX_ACTIVE_STOCK}` : '囤货+1';
+        } else if (hasActive) {
+          const newRank = getCardTierRank(card);
+          const curRank = getCardTierRank(curActive.id);
+          if (curStock >= MAX_ACTIVE_STOCK) {
+            slotTag = '可替换';
+          } else if (newRank === curRank) {
+            slotTag = '同级可合';
+          } else if (newRank > curRank) {
+            slotTag = '可降级合';
+          } else {
+            slotTag = '仅可替换';
+          }
+        }
 
         const wrap = document.createElement('div');
         wrap.className = `card-wrap rarity-${String(card.tier || 'A').toLowerCase()}`;
@@ -1822,12 +1941,51 @@ function resolveEndpoints(epCfg) {
         draftStatusText.textContent = '4被动槽已满：点击顶部闪烁槽替换';
         return;
       }
+      equipDraftCard(idx, wrap, card, -1, 'auto');
+      return;
     }
-    equipDraftCard(idx, wrap, card, -1);
+
+    const curActive = profile.slots.active;
+    const curStock = Number(curActive?.stock ?? 0);
+    if (curActive && curStock > 0 && curActive.id !== card.id) {
+      const curCard = cardById[curActive.id];
+      const curShort = curCard?.short_name || curActive.id;
+      const curRank = getCardTierRank(curActive.id);
+      const newRank = getCardTierRank(card);
+      const canMerge = newRank >= curRank && curStock < MAX_ACTIVE_STOCK;
+
+      draftState.pickedIdx = idx;
+      draftState.awaitingActiveChoice = { idx, wrap, card };
+      applyDraftSpotlight(idx, card, { persist: true });
+
+      if (canMerge) {
+        const modeTxt = newRank === curRank ? '同级合并+1' : '降级叠加+1';
+        btnDraftActiveMerge.classList.remove('is-hidden');
+        btnDraftActiveMerge.textContent = `${modeTxt} -> ${curShort}(x${curStock + 1})`;
+        btnDraftActiveReplace.textContent = `替换为 ${card.short_name}(x1)`;
+        draftActiveChoiceTitle.textContent = `当前持有 ${curShort}(${curCard?.tier || 'S'}) x${curStock}：选合并叠加或替换`;
+        draftStatusText.textContent = `请选择合并叠加至 ${curShort} 或替换为 ${card.short_name}`;
+      } else if (newRank < curRank) {
+        btnDraftActiveMerge.classList.add('is-hidden');
+        btnDraftActiveReplace.textContent = `仅可替换 ${card.short_name}(x1)`;
+        draftActiveChoiceTitle.textContent = `${card.short_name}(${card.tier}) 低于 ${curShort}(${curCard?.tier || 'S'})，不能叠加`;
+        draftStatusText.textContent = '低级主动卡不能叠加至高级卡，只能替换';
+      } else {
+        btnDraftActiveMerge.classList.add('is-hidden');
+        btnDraftActiveReplace.textContent = `库存已满，替换为 ${card.short_name}(x1)`;
+        draftActiveChoiceTitle.textContent = `${curShort} 已满 ${MAX_ACTIVE_STOCK} 个，仅可替换`;
+        draftStatusText.textContent = '主动卡库存已满，仅可替换';
+      }
+      draftActiveChoice.classList.remove('is-hidden');
+      return;
+    }
+
+    equipDraftCard(idx, wrap, card, -1, 'auto');
   }
 
-  function equipDraftCard(idx, wrap, card, forcedIdx) {
+  function equipDraftCard(idx, wrap, card, forcedIdx, activeMode = 'auto') {
     draftState.pickedIdx = idx;
+    closeDraftActiveChoice();
     applyDraftSpotlight(idx, card, { persist: false });
 
     let replaceId = null;
@@ -1847,19 +2005,35 @@ function resolveEndpoints(epCfg) {
         }
         profile.slots.passives[targetDomIdx] = { id: card.id, lv: 1 };
       }
+    } else {
+      const curActive = profile.slots.active;
+      const curStock = Number(curActive?.stock ?? 0);
+      if (curActive && curStock > 0 && curActive.id === card.id) {
+        const nextStock = Math.min(MAX_ACTIVE_STOCK, curStock + 1);
+        profile.slots.active = { id: card.id, lv: 1, stock: nextStock };
+        label = curStock >= MAX_ACTIVE_STOCK ? `已满 x${nextStock}` : `囤货+1 (x${nextStock})`;
+      } else if (
+        activeMode === 'merge'
+        && curActive
+        && curStock > 0
+        && getCardTierRank(card) >= getCardTierRank(curActive.id)
+        && curStock < MAX_ACTIVE_STOCK
+      ) {
+        const nextStock = curStock + 1;
+        const mergedId = curActive.id;
+        const mergedCard = cardById[mergedId];
+        profile.slots.active = { id: mergedId, lv: 1, stock: nextStock };
+        label = getCardTierRank(card) === getCardTierRank(mergedId)
+          ? `同级合并+1 -> ${mergedCard?.short_name || mergedId}(x${nextStock})`
+          : `降级叠加+1 -> ${mergedCard?.short_name || mergedId}(x${nextStock})`;
       } else {
-        if (profile.slots.active && profile.slots.active.id === card.id) {
-          const nextStock = Math.min(MAX_ACTIVE_STOCK, Number(profile.slots.active.stock ?? 0) + 1);
-          profile.slots.active = { id: card.id, lv: 1, stock: nextStock };
-          label = nextStock >= MAX_ACTIVE_STOCK ? `囤货满 x${nextStock}` : `囤货+1 (x${nextStock})`;
-        } else {
-          profile.slots.active = { id: card.id, lv: 1, stock: 1 };
-          label = '已装入 x1';
-        }
+        profile.slots.active = { id: card.id, lv: 1, stock: 1 };
+        label = '已装入 x1';
       }
+    }
     saveProfile(profile);
     renderLobbyDeck();
-    sendWs({ type: 'draft_pick', card_id: card.id, replace_id: replaceId });
+    sendWs({ type: 'draft_pick', card_id: card.id, replace_id: replaceId, active_mode: activeMode });
 
     const pills = draftSlotDock.querySelectorAll('.slot-pill');
     draftVfx.flyCardToSlot(wrap, pills[targetDomIdx], card, () => {
@@ -1875,8 +2049,29 @@ function resolveEndpoints(epCfg) {
     });
   }
 
+  btnDraftActiveMerge.addEventListener('click', () => {
+    if (!draftState.awaitingActiveChoice) return;
+    const { idx, wrap, card } = draftState.awaitingActiveChoice;
+    equipDraftCard(idx, wrap, card, -1, 'merge');
+  });
+  btnDraftActiveReplace.addEventListener('click', () => {
+    if (!draftState.awaitingActiveChoice) return;
+    const { idx, wrap, card } = draftState.awaitingActiveChoice;
+    equipDraftCard(idx, wrap, card, -1, 'replace');
+  });
+  btnDraftActiveCancel.addEventListener('click', () => {
+    closeDraftActiveChoice();
+    draftState.pickedIdx = -1;
+    draftCardArena.classList.remove('has-picked');
+    draftPickBackdrop.style.removeProperty('--scrim-alpha');
+    draftVfx.resetEffects();
+    Array.from(draftCardGrid.children).forEach((el) => el.classList.remove('is-picked', 'is-dimmed'));
+    draftStatusText.textContent = '点击选择 1 张强化卡';
+  });
+
   btnDraftSkip.addEventListener('click', () => {
     if (!draftState.canPick || draftState.pickedIdx !== -1) return;
+    closeDraftActiveChoice();
     draftState.pickedIdx = -2;
     sendWs({ type: 'draft_pick', card_id: 'skip' });
     Array.from(draftCardGrid.children).forEach((el) => el.classList.add('is-dimmed'));
@@ -1945,32 +2140,99 @@ function resolveEndpoints(epCfg) {
   });
 
   // ------------------------------------------------------------------
-  // 金币商城与全服飘条
+  // 金币商城与半透明右向左多泳道浮动大喇叭弹幕
   // ------------------------------------------------------------------
-  let tickerTimerId = null;
+  const tickerQueue = [];
+  const laneFreeAt = [0, 0, 0];
+  let tickerDrainTimer = null;
+
+  function spawnFloatingTicker(msg, laneIdx) {
+    if (!globalTickerLayer) return;
+    const el = document.createElement('div');
+    const isBounty = msg.kind === 'bounty';
+    const isClaimed = msg.kind === 'bounty_claimed';
+    el.className = 'ticker-float ' + (isBounty ? 'is-bounty' : (isClaimed ? 'is-claimed' : 'is-megaphone'));
+
+    const tagEl = document.createElement('span');
+    tagEl.className = 'ticker-tag';
+    tagEl.textContent = isBounty ? '悬赏通缉' : (isClaimed ? '赏金兑现' : '大喇叭');
+    el.appendChild(tagEl);
+
+    if (!isBounty && !isClaimed) {
+      const senderEl = document.createElement('span');
+      senderEl.className = 'ticker-sender';
+      senderEl.textContent = `${msg.sender || '同学'}:`;
+      el.appendChild(senderEl);
+    }
+
+    const textEl = document.createElement('span');
+    textEl.className = 'ticker-text';
+    textEl.textContent = String(msg.text || '');
+    el.appendChild(textEl);
+
+    const vw = window.innerWidth || 390;
+    const laneStep = vw >= 640 ? 64 : 54;
+    el.style.top = `${laneIdx * laneStep}px`;
+    el.style.setProperty('--ticker-from', `${vw + 24}px`);
+    globalTickerLayer.appendChild(el);
+
+    const elW = el.offsetWidth || 320;
+    const speedPx = vw < 640 ? 105 : 145;
+    const totalDist = vw + elW + 48;
+    const durationMs = Math.max(6000, Math.min(13500, Math.round((totalDist / speedPx) * 1000)));
+    const clearMs = Math.max(1200, Math.round(((elW + 56) / speedPx) * 1000));
+    laneFreeAt[laneIdx] = performance.now() + clearMs;
+
+    el.style.setProperty('--ticker-to', `${-(elW + 32)}px`);
+    el.style.animationDuration = `${durationMs}ms`;
+    el.classList.add('is-gliding');
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      el.remove();
+    };
+    el.addEventListener('animationend', cleanup, { once: true });
+    setTimeout(cleanup, durationMs + 500);
+  }
+
+  function drainAnnouncementQueue() {
+    if (tickerDrainTimer) {
+      clearTimeout(tickerDrainTimer);
+      tickerDrainTimer = null;
+    }
+    const maxLanes = currentView === 'match' ? 2 : 3;
+    while (tickerQueue.length > 0) {
+      const now = performance.now();
+      let freeLane = -1;
+      let earliestAt = Infinity;
+      for (let i = 0; i < maxLanes; i++) {
+        if (now >= laneFreeAt[i]) {
+          freeLane = i;
+          break;
+        }
+        if (laneFreeAt[i] < earliestAt) {
+          earliestAt = laneFreeAt[i];
+        }
+      }
+      if (freeLane === -1) {
+        const waitMs = Math.max(80, Math.round(earliestAt - now) + 30);
+        tickerDrainTimer = setTimeout(drainAnnouncementQueue, waitMs);
+        break;
+      }
+      const nextMsg = tickerQueue.shift();
+      spawnFloatingTicker(nextMsg, freeLane);
+    }
+  }
+
   function showGlobalAnnouncement(msg) {
     if (!msg || !msg.text) return;
-    if (tickerTimerId) {
-      clearTimeout(tickerTimerId);
-      tickerTimerId = null;
+    if (tickerQueue.length >= 20) {
+      tickerQueue.shift();
     }
-    globalTicker.classList.remove('is-hidden', 'is-bounty', 'is-claimed', 'is-megaphone');
-    if (msg.kind === 'bounty') {
-      globalTicker.classList.add('is-bounty');
-      tickerTag.textContent = '悬赏通缉';
-      tickerText.textContent = msg.text;
-    } else if (msg.kind === 'bounty_claimed') {
-      globalTicker.classList.add('is-claimed');
-      tickerTag.textContent = '赏金兑现';
-      tickerText.textContent = msg.text;
-    } else {
-      globalTicker.classList.add('is-megaphone');
-      tickerTag.textContent = '大喇叭';
-      tickerText.textContent = `${msg.sender || '同学'}: ${msg.text}`;
-    }
-    tickerTimerId = setTimeout(() => {
-      globalTicker.classList.add('is-hidden');
-    }, 5500);
+    tickerQueue.push(msg);
+    drainAnnouncementQueue();
   }
 
   const shopCardEls = new Map();
@@ -1990,6 +2252,14 @@ function resolveEndpoints(epCfg) {
     }
   }
 
+  function sendShopCardBuy(item, activeMode) {
+    syncNicknameBeforeShopAction();
+    if (!sendWs({ type: 'shop_buy', item_id: item.id, active_mode: activeMode })) {
+      connectWs();
+      showShopFeedback('服务器重连中，请稍候 1 秒再试', true);
+    }
+  }
+
   function ensureShopGridBuilt() {
     if (shopCardEls.size > 0) return;
     shopItemsGrid.innerHTML = '';
@@ -1998,22 +2268,36 @@ function resolveEndpoints(epCfg) {
       .forEach((item) => {
         const card = document.createElement('div');
         card.className = 'shop-card';
+        const cardMeta = item.category === 'card' ? cardById[item.card_id] : null;
+        const tierCode = String(cardMeta?.tier || '').toUpperCase();
+        const tierBadgeHtml = tierCode
+          ? `<span class="shop-tier-tag tier-${tierCode.toLowerCase()}">${tierCode}</span>`
+          : '';
         card.innerHTML = `
           <div>
-            <div class="shop-card-name">${escapeHtml(item.name)}</div>
+            <div class="shop-card-head">
+              <span class="shop-card-name">${escapeHtml(item.name)}</span>
+              ${tierBadgeHtml}
+            </div>
             <div class="shop-card-desc">${escapeHtml(item.desc)}</div>
           </div>
-          <button type="button" class="shop-buy-btn">购买 ${item.cost}金</button>
+          <div class="shop-card-actions">
+            ${item.category === 'card' ? '<button type="button" class="shop-buy-btn is-merge is-hidden">合并叠加</button>' : ''}
+            <button type="button" class="shop-buy-btn">购买 ${item.cost}金</button>
+          </div>
         `;
-        const btn = card.querySelector('button');
-        btn.addEventListener('click', () => {
-          syncNicknameBeforeShopAction();
-          if (!sendWs({ type: 'shop_buy', item_id: item.id })) {
-            connectWs();
-            showShopFeedback('服务器重连中，请稍候 1 秒再试', true);
-          }
+        const mergeBtn = item.category === 'card' ? card.querySelector('.shop-buy-btn.is-merge') : null;
+        const buyBtn = card.querySelector('.shop-buy-btn:last-child');
+        if (mergeBtn) {
+          mergeBtn.addEventListener('click', () => sendShopCardBuy(item, 'merge'));
+        }
+        buyBtn.addEventListener('click', () => {
+          const sameCard = item.category === 'card'
+            && profile.slots.active?.id === item.card_id
+            && Number(profile.slots.active?.stock ?? 0) > 0;
+          sendShopCardBuy(item, sameCard ? 'merge' : 'replace');
         });
-        shopCardEls.set(item.id, { card, btn, item });
+        shopCardEls.set(item.id, { card, buyBtn, mergeBtn, item });
         shopItemsGrid.appendChild(card);
       });
   }
@@ -2052,25 +2336,57 @@ function resolveEndpoints(epCfg) {
     btnPlaceBounty.disabled = !others.length || myCoins < 30;
     btnSendMegaphone.disabled = myCoins < 20;
 
-    shopCardEls.forEach(({ card, btn, item }) => {
+    const curActive = profile.slots.active;
+    const curStock = Number(curActive?.stock ?? 0);
+    const hasActive = Boolean(curActive && curStock > 0);
+    const curShort = hasActive ? (cardById[curActive.id]?.short_name || curActive.id) : '';
+    const curRank = hasActive ? getCardTierRank(curActive.id) : 0;
+
+    shopCardEls.forEach(({ card, buyBtn, mergeBtn, item }) => {
       if (item.category === 'buff') {
         const isBuffOwned = (profile.nextMatchBuffs || []).includes(item.buff_key);
         card.classList.toggle('is-equipped', isBuffOwned);
-        btn.textContent = isBuffOwned ? '已备战' : `购买 ${item.cost}金`;
-        btn.disabled = isBuffOwned || myCoins < item.cost;
-      } else {
-        const isEquipped = profile.slots.active?.id === item.card_id;
-        const curStock = isEquipped ? Number(profile.slots.active?.stock ?? 0) : 0;
-        const isMaxed = isEquipped && curStock >= MAX_ACTIVE_STOCK;
-        card.classList.toggle('is-equipped', isEquipped);
+        buyBtn.textContent = isBuffOwned ? '已备战' : `购买 ${item.cost}金`;
+        buyBtn.disabled = isBuffOwned || myCoins < item.cost;
+        return;
+      }
+
+      const isSame = hasActive && curActive.id === item.card_id;
+      const newRank = getCardTierRank(item.card_id);
+      const isMaxed = curStock >= MAX_ACTIVE_STOCK;
+      card.classList.toggle('is-equipped', isSame);
+
+      if (!hasActive) {
+        if (mergeBtn) mergeBtn.classList.add('is-hidden');
+        buyBtn.textContent = `购买 ${item.cost}金`;
+        buyBtn.disabled = myCoins < item.cost;
+      } else if (isSame) {
+        if (mergeBtn) mergeBtn.classList.add('is-hidden');
         if (isMaxed) {
-          btn.textContent = `库存已满(${curStock}/${MAX_ACTIVE_STOCK})`;
-        } else if (isEquipped) {
-          btn.textContent = `囤货+1 (${item.cost}金·x${curStock})`;
+          buyBtn.textContent = `库存已满(${curStock}/${MAX_ACTIVE_STOCK})`;
+          buyBtn.disabled = true;
         } else {
-          btn.textContent = `购买 ${item.cost}金`;
+          buyBtn.textContent = `囤货+1 (${item.cost}金·x${curStock})`;
+          buyBtn.disabled = myCoins < item.cost;
         }
-        btn.disabled = isMaxed || myCoins < item.cost;
+      } else if (newRank >= curRank) {
+        if (mergeBtn) {
+          mergeBtn.classList.remove('is-hidden');
+          const modeLabel = newRank === curRank ? '同级合并+1' : '降级叠加+1';
+          if (isMaxed) {
+            mergeBtn.textContent = `${curShort}已满(${curStock}/${MAX_ACTIVE_STOCK})`;
+            mergeBtn.disabled = true;
+          } else {
+            mergeBtn.textContent = `${modeLabel} -> ${curShort} (${item.cost}金)`;
+            mergeBtn.disabled = myCoins < item.cost;
+          }
+        }
+        buyBtn.textContent = `替换 (${item.cost}金)`;
+        buyBtn.disabled = myCoins < item.cost;
+      } else {
+        if (mergeBtn) mergeBtn.classList.add('is-hidden');
+        buyBtn.textContent = `仅替换 (${item.cost}金)`;
+        buyBtn.disabled = myCoins < item.cost;
       }
     });
   }

@@ -1468,6 +1468,42 @@ body {
   z-index: 10;
 }
 
+.draft-active-choice {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 54px;
+  z-index: 26;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 2.5px solid var(--ink);
+  background: rgba(255, 253, 248, 0.96);
+  box-shadow: 0 4px 0 var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.draft-active-choice-title {
+  font-size: 11.5px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.draft-active-choice-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.draft-active-choice-btns .shop-buy-btn,
+.draft-active-choice-btns .ghost-btn {
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
 .mini-kb {
   display: flex;
   flex-direction: column;
@@ -1740,53 +1776,135 @@ body {
   gap: 8px;
 }
 
-/* 全服大喇叭 / 悬赏飘条 & 金币商城 */
-.global-ticker {
+/* 全服大喇叭 / 悬赏半透明右向左浮动弹幕层 & 金币商城 */
+.global-ticker-layer {
   position: fixed;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(94vw, 480px);
-  padding: 6px 10px;
-  border-radius: 999px;
-  border: 2px solid var(--ink);
-  background: #fef08a;
-  color: var(--ink);
-  box-shadow: 0 3px 0 var(--ink);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 800;
-  z-index: 60;
+  top: max(10px, calc(env(safe-area-inset-top) + 6px));
+  left: 0;
+  right: 0;
+  height: 196px;
+  overflow: hidden;
   pointer-events: none;
+  z-index: 95;
 }
 
-.global-ticker.is-bounty {
-  background: #fee2e2;
+.global-ticker-layer.is-in-match {
+  height: 118px;
+  opacity: 0.88;
+}
+
+.ticker-float {
+  position: absolute;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  will-change: transform;
+  padding: 9px 18px 9px 12px;
+  border-radius: 999px;
+  border: 2.5px solid rgba(24, 24, 27, 0.88);
+  box-shadow: 0 4px 0 rgba(24, 24, 27, 0.72);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.ticker-float.is-megaphone {
+  background: linear-gradient(90deg, rgba(253, 224, 71, 0.84) 0%, rgba(254, 240, 138, 0.82) 55%, rgba(254, 215, 170, 0.84) 100%);
+  color: #18181b;
+}
+
+.ticker-float.is-bounty {
+  background: rgba(254, 226, 226, 0.86);
   color: #7f1d1d;
 }
 
-.global-ticker.is-claimed {
-  background: #dcfce7;
+.ticker-float.is-claimed {
+  background: rgba(220, 252, 231, 0.86);
   color: #14532d;
 }
 
 .ticker-tag {
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1.5px solid var(--ink);
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
   background: #ffffff;
   color: var(--ink);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 900;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ticker-float.is-megaphone .ticker-tag {
+  background: #ff5a1f;
+  color: #ffffff;
+}
+
+.ticker-float.is-bounty .ticker-tag {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.ticker-float.is-claimed .ticker-tag {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.ticker-sender {
+  font-size: 15px;
+  font-weight: 900;
 }
 
 .ticker-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+@keyframes ticker-glide {
+  from {
+    transform: translate3d(var(--ticker-from, 100vw), 0, 0);
+  }
+  to {
+    transform: translate3d(var(--ticker-to, -120%), 0, 0);
+  }
+}
+
+.ticker-float.is-gliding {
+  animation-name: ticker-glide;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@media (min-width: 640px) {
+  .global-ticker-layer {
+    height: 220px;
+  }
+  .global-ticker-layer.is-in-match {
+    height: 136px;
+  }
+  .ticker-float {
+    padding: 11px 24px 11px 14px;
+    border-width: 3px;
+  }
+  .ticker-tag {
+    font-size: 15px;
+    padding: 4px 12px;
+  }
+  .ticker-sender {
+    font-size: 17px;
+  }
+  .ticker-text {
+    font-size: 22px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .ticker-text {
+    font-size: 25px;
+  }
 }
 
 .deck-actions {
@@ -1956,6 +2074,39 @@ body {
 .shop-card.is-equipped {
   border-color: #ea580c;
   background: #fff7ed;
+}
+
+.shop-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.shop-tier-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1.5px solid var(--ink);
+  background: #f4f4f5;
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.shop-tier-tag.tier-s { background: #dbeafe; color: #1e3a8a; }
+.shop-tier-tag.tier-ss { background: #fef08a; color: #713f12; }
+.shop-tier-tag.tier-ssr { background: #fed7aa; color: #9a3412; }
+
+.shop-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shop-buy-btn.is-merge {
+  background: #bbf7d0;
+  color: #14532d;
 }
 
 .shop-card-name {

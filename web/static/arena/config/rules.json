@@ -16,7 +16,7 @@
   },
   "input_feedback": {
     "audio_enabled": false,
-    "vibrate_on_hit_ms": 10,
+    "vibrate_on_hit_ms": 22,
     "vibrate_on_miss_ms": 0,
     "target_magnet_px": 10,
     "blackout_magnet_px": 6

@@ -8,15 +8,12 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=7" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=8" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
-    <!-- 全服大喇叭 & 悬赏置顶飘条 -->
-    <div class="global-ticker is-hidden" id="global-ticker" role="status">
-      <span class="ticker-tag" id="ticker-tag">大喇叭</span>
-      <span class="ticker-text" id="ticker-text"></span>
-    </div>
+    <!-- 全服大喇叭 & 悬赏半透明浮动弹幕层（从右向左飘，多泳道并发不覆写） -->
+    <div class="global-ticker-layer" id="global-ticker-layer" aria-live="polite" aria-atomic="false"></div>
 
     <!-- 微信浏览器非阻断提示条 -->
     <div class="wx-banner is-hidden" id="wx-banner" role="status">
@@ -222,6 +219,14 @@
           <canvas id="draft-ray-canvas"></canvas>
           <div class="card-grid" id="draft-card-grid"></div>
         </div>
+        <div class="draft-active-choice is-hidden" id="draft-active-choice">
+          <span class="draft-active-choice-title" id="draft-active-choice-title">主动卡叠加或替换</span>
+          <div class="draft-active-choice-btns">
+            <button type="button" class="shop-buy-btn is-merge" id="btn-draft-active-merge">合并叠加+1</button>
+            <button type="button" class="shop-buy-btn" id="btn-draft-active-replace">替换</button>
+            <button type="button" class="ghost-btn compact" id="btn-draft-active-cancel">重选</button>
+          </div>
+        </div>
         <div class="draft-bottom">
           <div class="mini-kb" id="draft-mini-kb"></div>
           <div class="draft-bottom-actions">
@@ -328,13 +333,13 @@
         </div>
 
         <div class="shop-section shop-scroll">
-          <div class="shop-sec-title">下局开局加成 & 整活主动卡直购（花金币不掉榜分 · 主动卡同类可囤最多5个）</div>
+          <div class="shop-sec-title">下局开局加成 & 整活主动卡直购（同级可合并 / 高级可降级叠加 / 低级仅替换，上限5个）</div>
           <div class="shop-grid" id="shop-items-grid"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=11"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=12"></script>
 </body>
 </html>

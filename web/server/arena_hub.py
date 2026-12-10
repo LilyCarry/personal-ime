@@ -20,6 +20,7 @@ DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / 
 MAX_ACTIVE_STOCK = 5
 ACTIVE_CAST_COOLDOWN_SEC = 5.5
 BOT_CAST_COOLDOWN_SEC = 7.5
+TIER_RANK: dict[str, int] = {"A": 1, "S": 2, "SS": 3, "SSR": 4}
 
 SHOP_CATALOG: list[dict[str, Any]] = [
     {
@@ -87,11 +88,11 @@ SHOP_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "buy_dialect_drop",
-        "name": "直购·方言空投",
+        "name": "直购·乱字空投",
         "category": "card",
         "card_id": "dialect_drop",
         "cost": 40,
-        "desc": "立刻装备方言空投（怪句+减速5s）",
+        "desc": "立刻装备乱字空投（乱字怪句+减速5s）",
     },
     {
         "id": "buy_ai_instant_word",
@@ -132,6 +133,13 @@ _FALLBACK_RULES: dict[str, Any] = {
         "tick_interval_ms": 200,
         "word_complete_immediate": True,
         "ghost_fallback_sec": 3,
+    },
+    "input_feedback": {
+        "audio_enabled": False,
+        "vibrate_on_hit_ms": 22,
+        "vibrate_on_miss_ms": 0,
+        "target_magnet_px": 10,
+        "blackout_magnet_px": 6,
     },
     "roguelike": {
         "max_passive_slots": 4,
@@ -471,6 +479,7 @@ class ArenaHub:
         self.match_queue: list[str] = []
         self.screens: dict[str, ScreenClient] = {}
         self.announcements: deque[dict[str, Any]] = deque(maxlen=15)
+        self._announcement_seq = 0
 
         self._tick_task: asyncio.Task[None] | None = None
         self._running = False
@@ -1072,8 +1081,10 @@ class ArenaHub:
         *,
         extra: dict[str, Any] | None = None,
     ) -> None:
+        self._announcement_seq += 1
         item: dict[str, Any] = {
             "type": "global_announcement",
+            "id": self._announcement_seq,
             "kind": kind,
             "sender": sender,
             "text": text,
@@ -1089,15 +1100,45 @@ class ArenaHub:
         for screen in list(self.screens.values()):
             self._enqueue(screen, raw, droppable=False)
 
-    def _grant_active_card(self, session: PlayerSession, card_id: str) -> tuple[bool, int]:
+    def _card_tier_rank(self, card_id: str | None) -> int:
+        if not card_id:
+            return 0
+        card = self.cards_by_id.get(card_id)
+        if not card:
+            return 1
+        return TIER_RANK.get(str(card.get("tier", "A")), 1)
+
+    def _grant_active_card(
+        self,
+        session: PlayerSession,
+        card_id: str,
+        *,
+        mode: str = "auto",
+    ) -> tuple[bool, int, str]:
         if session.active_card == card_id and session.active_stock > 0:
             if session.active_stock >= MAX_ACTIVE_STOCK:
-                return False, session.active_stock
+                return False, session.active_stock, "err_full"
             session.active_stock += 1
-            return True, session.active_stock
+            return True, session.active_stock, "stack_same"
+
+        if mode == "merge":
+            if not session.active_card or session.active_stock <= 0:
+                session.active_card = card_id
+                session.active_stock = 1
+                return True, 1, "replace"
+            new_rank = self._card_tier_rank(card_id)
+            cur_rank = self._card_tier_rank(session.active_card)
+            if new_rank < cur_rank:
+                return False, session.active_stock, "err_lower_tier"
+            if session.active_stock >= MAX_ACTIVE_STOCK:
+                return False, session.active_stock, "err_full"
+            session.active_stock += 1
+            action = "merge_same_tier" if new_rank == cur_rank else "merge_downgrade"
+            return True, session.active_stock, action
+
         session.active_card = card_id
         session.active_stock = 1
-        return True, 1
+        return True, 1, "replace"
 
     def _consume_active_stock(self, session: PlayerSession) -> None:
         session.active_stock = max(0, session.active_stock - 1)
@@ -1111,6 +1152,7 @@ class ArenaHub:
         card_id: str,
         *,
         replace_id: str | None = None,
+        active_mode: str = "auto",
     ) -> None:
         if card_id == "skip":
             session.score += self.skip_draft_bonus
@@ -1119,7 +1161,9 @@ class ArenaHub:
             card = self.cards_by_id.get(card_id)
             if card is not None:
                 if card.get("slot_type") == "active":
-                    self._grant_active_card(session, card_id)
+                    ok, _, code = self._grant_active_card(session, card_id, mode=active_mode)
+                    if not ok and code == "err_lower_tier":
+                        self._grant_active_card(session, card_id, mode="replace")
                 else:
                     cur_lv = session.passives.get(card_id, 0)
                     if cur_lv > 0:
@@ -1922,10 +1966,14 @@ class ArenaHub:
         if mtype == "draft_pick":
             card_id = str(msg.get("card_id", "skip"))
             replace_id = msg.get("replace_id")
+            active_mode = str(msg.get("active_mode", "auto")).strip()
+            if active_mode not in ("auto", "merge", "replace"):
+                active_mode = "auto"
             self._apply_draft_pick(
                 session,
                 card_id,
                 replace_id=str(replace_id) if replace_id else None,
+                active_mode=active_mode,
             )
             self._enqueue(
                 session,
@@ -1980,7 +2028,7 @@ class ArenaHub:
             pending_broadcast: tuple[str, str, str, dict[str, Any] | None, bool] | None = None
 
             if item_id == "megaphone":
-                clean_text = str(msg.get("text", "")).strip()[:28]
+                clean_text = " ".join(str(msg.get("text", "")).split())[:28]
                 if not clean_text:
                     self._enqueue(
                         session,
@@ -2039,28 +2087,57 @@ class ArenaHub:
 
             elif cat == "card":
                 target_cid = str(item["card_id"])
-                same_card = (session.active_card == target_cid)
-                if same_card and session.active_stock >= MAX_ACTIVE_STOCK:
-                    self._enqueue(
-                        session,
-                        _json_dumps(
-                            {
-                                "type": "shop_result",
-                                "ok": False,
-                                "item_id": item_id,
-                                "coins": session.coins,
-                                "active_card": session.active_card,
-                                "active_stock": session.active_stock,
-                                "message": f"[{item['name']}] 库存已满（上限 {MAX_ACTIVE_STOCK} 个）",
-                            }
-                        ),
-                        droppable=False,
-                    )
-                    return conn_player_id
+                active_mode = str(msg.get("active_mode", "auto")).strip()
+                if active_mode not in ("auto", "merge", "replace"):
+                    active_mode = "auto"
+                same_card = (session.active_card == target_cid and session.active_stock > 0)
+                effective_mode = "merge" if (same_card or active_mode == "merge") else active_mode
+
+                if effective_mode == "merge" and session.active_card and session.active_stock > 0:
+                    if not same_card and self._card_tier_rank(target_cid) < self._card_tier_rank(session.active_card):
+                        self._enqueue(
+                            session,
+                            _json_dumps(
+                                {
+                                    "type": "shop_result",
+                                    "ok": False,
+                                    "item_id": item_id,
+                                    "coins": session.coins,
+                                    "active_card": session.active_card,
+                                    "active_stock": session.active_stock,
+                                    "message": "低级主动卡不能叠加到高级卡，只能替换",
+                                }
+                            ),
+                            droppable=False,
+                        )
+                        return conn_player_id
+                    if session.active_stock >= MAX_ACTIVE_STOCK:
+                        self._enqueue(
+                            session,
+                            _json_dumps(
+                                {
+                                    "type": "shop_result",
+                                    "ok": False,
+                                    "item_id": item_id,
+                                    "coins": session.coins,
+                                    "active_card": session.active_card,
+                                    "active_stock": session.active_stock,
+                                    "message": f"当前主动卡库存已满（上限 {MAX_ACTIVE_STOCK} 个）",
+                                }
+                            ),
+                            droppable=False,
+                        )
+                        return conn_player_id
+
                 session.coins -= cost
-                _, new_stock = self._grant_active_card(session, target_cid)
-                if same_card:
+                _, new_stock, action = self._grant_active_card(session, target_cid, mode=effective_mode)
+                cur_card_name = self.cards_by_id.get(session.active_card or "", {}).get("name", item["name"])
+                if action == "stack_same":
                     result_msg = f"[{item['name']}] 囤货 +1（当前库存 x{new_stock}/{MAX_ACTIVE_STOCK}）"
+                elif action == "merge_same_tier":
+                    result_msg = f"[{item['name']}] 同级合并叠加至 [{cur_card_name}]（库存 x{new_stock}/{MAX_ACTIVE_STOCK}）"
+                elif action == "merge_downgrade":
+                    result_msg = f"[{item['name']}] 降级叠加至 [{cur_card_name}]（库存 x{new_stock}/{MAX_ACTIVE_STOCK}）"
                 else:
                     result_msg = f"已直购并装备 [{item['name']}]（库存 x{new_stock}）"
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import random
 from pathlib import Path
 
@@ -737,3 +739,174 @@ def test_arena_miss_penalty_decay_and_bot_lock() -> None:
     hub._advance_bot_in_room(room2, sess, bot, is_police=False, now=30.30)
     assert room2.thief_miss_streak == 0
     assert room2.thief_pos > start_pos
+
+
+def test_arena_reconnect_teardown_race_keeps_new_ws_and_writer() -> None:
+    from web.server.arena_hub import PlayerSession
+
+    class _FakeWs:
+        def __init__(self, label: str) -> None:
+            self.label = label
+            self.sent: list[dict] = []
+            self.closed = False
+            self.close_code: int | None = None
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed = True
+            self.close_code = code
+
+    async def _run() -> None:
+        hub = ArenaHub()
+        ws1 = _FakeWs("ws1")
+        ws2 = _FakeWs("ws2")
+
+        s1 = PlayerSession(player_id="conn_r1", ws=ws1)  # type: ignore[arg-type]
+        hub.players["conn_r1"] = s1
+        hub._start_writer(s1)
+
+        pid = await hub.handle_message(
+            "conn_r1",
+            json.dumps({"type": "join", "player_id": "p_race", "nickname": "Racer", "role_pref": "police"}),
+        )
+        assert pid == "p_race"
+        session = hub.players["p_race"]
+        room = hub._start_room(session, None)
+
+        # Reconnect on WS2 before WS1's finally teardown executes
+        s2 = PlayerSession(player_id="conn_r2", ws=ws2)  # type: ignore[arg-type]
+        hub.players["conn_r2"] = s2
+        hub._start_writer(s2)
+
+        pid2 = await hub.handle_message(
+            "conn_r2",
+            json.dumps({"type": "join", "player_id": "p_race", "nickname": "Racer"}),
+        )
+        assert pid2 == "p_race"
+        assert session.ws is ws2
+        assert ws1.closed is True
+        assert session.writer_task is not None and not session.writer_task.done()
+
+        # Stale WS1 teardown arrives afterwards -> must NOT clobber WS2 or writer_task
+        await hub._disconnect_player("p_race", expected_ws=ws1)
+        assert session.ws is ws2
+        assert session.writer_task is not None and not session.writer_task.done()
+        assert session.status == "playing"
+        assert session.room_id == room.room_id
+
+        # Clear initial join/room_sync frames and verify WS2 still receives room_tick
+        await asyncio.sleep(0.02)
+        ws2.sent.clear()
+        await hub._tick_once()
+        await asyncio.sleep(0.05)
+
+        tick_msgs = [m for m in ws2.sent if m.get("type") == "room_tick"]
+        assert len(tick_msgs) >= 1
+        assert tick_msgs[0]["room_id"] == room.room_id
+        await hub.stop()
+
+    asyncio.run(_run())
+
+
+def test_arena_zombie_writer_cleanup_and_enqueue_guard() -> None:
+    from web.server.arena_hub import PlayerSession
+
+    class _FailingWs:
+        def __init__(self) -> None:
+            self.close_calls: list[int] = []
+
+        async def send_text(self, text: str) -> None:
+            raise RuntimeError("simulated socket failure")
+
+        async def close(self, code: int = 1000) -> None:
+            self.close_calls.append(code)
+
+    async def _run() -> None:
+        hub = ArenaHub()
+        bad_ws = _FailingWs()
+        sess = PlayerSession(player_id="p_zombie", nickname="Zombie", ws=bad_ws)  # type: ignore[arg-type]
+        hub.players["p_zombie"] = sess
+        hub._start_writer(sess)
+
+        assert hub._enqueue(sess, '{"type":"ping"}') is True
+        await asyncio.sleep(0.05)
+
+        assert sess.ws is None
+        assert sess.writer_task is None
+        assert bad_ws.close_calls == [1011]
+        assert hub._enqueue(sess, '{"type":"ping"}') is False
+
+        # Also verify _enqueue returns False if writer_task is done even when ws is non-None
+        done_task = asyncio.create_task(asyncio.sleep(0))
+        await done_task
+        sess.ws = bad_ws  # type: ignore[assignment]
+        sess.writer_task = done_task
+        assert hub._enqueue(sess, '{"type":"ping"}') is False
+        sess.ws = None
+        sess.writer_task = None
+        await hub.stop()
+
+    asyncio.run(_run())
+
+
+def test_arena_immediate_catch_on_input(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "immediate_catch.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_p,
+            client.websocket_connect("/ws/arena") as ws_t,
+        ):
+            ws_p.send_json({"type": "join", "player_id": "p_ic_cop", "nickname": "FastCop", "role_pref": "police"})
+            _recv_until_type(ws_p, {"joined"})
+            ws_t.send_json({"type": "join", "player_id": "p_ic_rob", "nickname": "SlowRob", "role_pref": "thief"})
+            _recv_until_type(ws_t, {"joined"})
+
+            ws_p.send_json({"type": "queue", "role_pref": "police"})
+            ws_t.send_json({"type": "queue", "role_pref": "thief"})
+            m_p = _recv_until_type(ws_p, {"match_found"})
+            _recv_until_type(ws_t, {"match_found"})
+            assert m_p["role"] == "police"
+
+            # Initial gap is 14m; each hit with word_done=True advances 0.52 + 0.48 = 1.0m.
+            # Send 14 hits (plus 1 safety hit in case of small step rounding) and expect immediate match_end.
+            for seq in range(1, 16):
+                ws_p.send_json({"type": "input", "key": "a", "hit": True, "word_done": True, "seq": seq})
+
+            end_p = _recv_until_type(ws_p, {"match_end"}, max_reads=30)
+            end_t = _recv_until_type(ws_t, {"match_end"}, max_reads=30)
+            assert end_p["winner_role"] == "police"
+            assert end_p["won"] is True
+            assert end_p["reason"] == "caught"
+            assert end_p["police_pos"] <= end_p["thief_pos"]
+            assert end_t["winner_role"] == "police"
+            assert end_t["won"] is False
+
+
+def test_arena_joined_in_room_flag_idle_and_reconnect(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "in_room_flag.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_ir_a", "nickname": "PlayerA", "role_pref": "police"})
+            j_a = _recv_until_type(ws_a, {"joined"})
+            assert j_a["in_room"] is False
+
+            ws_b.send_json({"type": "join", "player_id": "p_ir_b", "nickname": "PlayerB", "role_pref": "thief"})
+            j_b = _recv_until_type(ws_b, {"joined"})
+            assert j_b["in_room"] is False
+
+            ws_a.send_json({"type": "queue", "role_pref": "police"})
+            ws_b.send_json({"type": "queue", "role_pref": "thief"})
+            m_a = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+
+            with client.websocket_connect("/ws/arena") as ws_a2:
+                ws_a2.send_json({"type": "join", "player_id": "p_ir_a", "nickname": "PlayerA"})
+                j_a2 = _recv_until_type(ws_a2, {"joined"})
+                assert j_a2["in_room"] is True
+                sync_a2 = _recv_until_type(ws_a2, {"room_sync"})
+                assert sync_a2["room_id"] == m_a["room_id"]

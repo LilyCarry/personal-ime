@@ -422,6 +422,46 @@ function resolveEndpoints(epCfg) {
     transientTimers = [];
   }
 
+  let floatingToastEl = null;
+  let floatingToastTimer = null;
+  function showToast(text) {
+    if (!text) return;
+    if (!floatingToastEl) {
+      floatingToastEl = document.createElement('div');
+      floatingToastEl.setAttribute('role', 'status');
+      floatingToastEl.style.cssText = [
+        'position:fixed',
+        'top:14px',
+        'left:50%',
+        'transform:translateX(-50%)',
+        'z-index:9999',
+        'max-width:90vw',
+        'padding:8px 14px',
+        'border-radius:10px',
+        'border:2px solid #18181B',
+        'background:#FFFDF9',
+        'color:#18181B',
+        'font-size:13px',
+        'font-weight:800',
+        'box-shadow:0 6px 18px rgba(24,24,27,0.18)',
+        'pointer-events:none',
+        'text-align:center',
+        'transition:opacity 0.18s ease'
+      ].join(';');
+      document.body.appendChild(floatingToastEl);
+    }
+    floatingToastEl.textContent = text;
+    floatingToastEl.style.opacity = '1';
+    floatingToastEl.style.display = 'block';
+    if (floatingToastTimer) clearTimeout(floatingToastTimer);
+    floatingToastTimer = setTimeout(() => {
+      if (floatingToastEl) {
+        floatingToastEl.style.opacity = '0';
+        floatingToastEl.style.display = 'none';
+      }
+    }, 3200);
+  }
+
   // 触感震动引擎：Android 22ms 短脉冲 + 节流防取消 + 首次手势抬起补震，iOS 17.4+ switch 触感兜底（全程无声）
   const iosHapticLabel = document.createElement('label');
   iosHapticLabel.setAttribute('aria-hidden', 'true');
@@ -1060,6 +1100,7 @@ function resolveEndpoints(epCfg) {
     thiefHitSeq: 0,
     lastServerPoliceHits: 0,
     lastServerThiefHits: 0,
+    lastTickAt: 0,
     panicLockTimer: null,
     keyMap: {}
   };
@@ -1150,6 +1191,9 @@ function resolveEndpoints(epCfg) {
       } else {
         match.targetPoliceS = serverOppS;
       }
+    }
+    if (myIsPolice) {
+      match.targetPoliceS = Math.min(match.targetPoliceS, match.targetThiefS);
     }
   }
 
@@ -1369,6 +1413,11 @@ function resolveEndpoints(epCfg) {
     if (!match.keyMap[rawLower]) return;
 
     const now = performance.now();
+    if (!wsState.connected || (now - match.lastTickAt) > 3500) {
+      matchToast.textContent = '网络同步中，正在重连...';
+      showToast('网络同步中，正在重连...');
+      return;
+    }
     if (now < match.stunnedUntil) {
       matchToast.textContent = '踩到香蕉皮! 强制失控打滑中...';
       return;
@@ -1473,6 +1522,7 @@ function resolveEndpoints(epCfg) {
       const optimisticStep = (stepM / Math.max(10, match.trackLength)) * spanS;
       if (match.myRole === 'police') {
         match.targetPoliceS = Math.min(finS, match.targetPoliceS + optimisticStep);
+        match.targetPoliceS = Math.min(match.targetPoliceS, match.targetThiefS);
       } else {
         match.targetThiefS = Math.min(finS, match.targetThiefS + optimisticStep);
       }
@@ -1640,6 +1690,7 @@ function resolveEndpoints(epCfg) {
     match.thiefHitSeq = 0;
     match.lastServerPoliceHits = Number(msg.police_hits ?? 0);
     match.lastServerThiefHits = Number(msg.thief_hits ?? 0);
+    match.lastTickAt = performance.now();
 
     matchRoleTag.textContent = myRole === 'police' ? '我是警察' : '我是小偷';
     matchRoleTag.classList.toggle('is-thief', myRole === 'thief');
@@ -1745,26 +1796,32 @@ function resolveEndpoints(epCfg) {
       const p = Math.min(1, (now - match.autoStartAt) / Math.max(120, match.autoCompleteMs));
       matchAutoFill.style.width = `${Math.round(p * 100)}%`;
       if (p >= 1) {
-        match.autoStartAt = 0;
-        matchAutoFill.style.width = '0%';
-        match.wordIdx += 1;
-        const inChaosWindow = now < match.dialectUntil;
-        loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
-        match.sentHits += 1;
-        if (match.myRole === 'police') {
-          match.policeHitSeq += 1;
+        if (!wsState.connected || (now - match.lastTickAt) > 3500) {
+          matchToast.textContent = '网络同步中，正在重连...';
+          showToast('网络同步中，正在重连...');
         } else {
-          match.thiefHitSeq += 1;
+          match.autoStartAt = 0;
+          matchAutoFill.style.width = '0%';
+          match.wordIdx += 1;
+          const inChaosWindow = now < match.dialectUntil;
+          loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
+          match.sentHits += 1;
+          if (match.myRole === 'police') {
+            match.policeHitSeq += 1;
+          } else {
+            match.thiefHitSeq += 1;
+          }
+          const finS = mapAdapter.finishS || 0.94;
+          const spanS = Math.max(0.1, finS - 0.08);
+          const autoStep = ((estimateHitMeters(true, now) * 0.92) / Math.max(10, match.trackLength)) * spanS;
+          if (match.myRole === 'police') {
+            match.targetPoliceS = Math.min(finS, match.targetPoliceS + autoStep);
+            match.targetPoliceS = Math.min(match.targetPoliceS, match.targetThiefS);
+          } else {
+            match.targetThiefS = Math.min(finS, match.targetThiefS + autoStep);
+          }
+          sendWs({ type: 'input', key: ' ', hit: true, word_done: true });
         }
-        const finS = mapAdapter.finishS || 0.94;
-        const spanS = Math.max(0.1, finS - 0.08);
-        const autoStep = ((estimateHitMeters(true, now) * 0.92) / Math.max(10, match.trackLength)) * spanS;
-        if (match.myRole === 'police') {
-          match.targetPoliceS = Math.min(finS, match.targetPoliceS + autoStep);
-        } else {
-          match.targetThiefS = Math.min(finS, match.targetThiefS + autoStep);
-        }
-        sendWs({ type: 'input', key: ' ', hit: true, word_done: true });
       }
     } else {
       matchAutoFill.style.width = '0%';
@@ -2570,6 +2627,26 @@ function resolveEndpoints(epCfg) {
         profile.rank = Number(msg.rank ?? 0);
         syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
+        if (match.active && msg.in_room === false) {
+          match.active = false;
+          match.roomId = null;
+          match.feverUntil = 0;
+          match.blackoutUntil = 0;
+          match.dialectUntil = 0;
+          match.swapUntil = 0;
+          match.faultyUntil = 0;
+          match.stunnedUntil = 0;
+          match.thiefSlipUntil = 0;
+          match.missLockUntil = 0;
+          match.oppSlipping = false;
+          match.autoStartAt = 0;
+          matchKbRows.classList.remove('is-total-blackout', 'is-banana-stun');
+          matchResultBanner.classList.add('is-hidden');
+          clearTransientTimers();
+          clearPanicLockTimer();
+          showView('lobby');
+          showToast('上局对局已在断线期间结束，已返回大厅');
+        }
         break;
 
       case 'deck_sync':
@@ -2686,6 +2763,7 @@ function resolveEndpoints(epCfg) {
       case 'room_tick': {
         const finS = mapAdapter.finishS || 0.94;
         if (match.active && msg.room_id === match.roomId) {
+          match.lastTickAt = now;
           match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
           reconcileMatchPositions(msg, now);
           match.remainSec = Number(msg.remain_sec ?? match.remainSec);
@@ -2726,8 +2804,15 @@ function resolveEndpoints(epCfg) {
 
       case 'word_event':
         if (match.active && msg.room_id === match.roomId) {
+          match.lastTickAt = now;
           match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
           reconcileMatchPositions(msg, now);
+        }
+        break;
+
+      case 'ack':
+        if (match.active) {
+          match.lastTickAt = now;
         }
         break;
 

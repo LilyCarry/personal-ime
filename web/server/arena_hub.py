@@ -7,6 +7,7 @@ from collections import deque
 import copy
 from dataclasses import dataclass, field
 import json
+import logging
 import math
 from pathlib import Path
 import random
@@ -15,6 +16,8 @@ import uuid
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / "config"
 MAX_ACTIVE_STOCK = 5
@@ -458,7 +461,7 @@ class MatchRoom:
 @dataclass
 class ScreenClient:
     client_id: str
-    ws: WebSocket
+    ws: WebSocket | None
     out_queue: asyncio.Queue[str] = field(default_factory=lambda: asyncio.Queue(maxsize=16))
     writer_task: asyncio.Task[None] | None = None
 
@@ -575,7 +578,7 @@ class ArenaHub:
         *,
         droppable: bool = True,
     ) -> bool:
-        if getattr(target, "ws", None) is None:
+        if getattr(target, "ws", None) is None or target.writer_task is None or target.writer_task.done():
             return False
         q = target.out_queue
         if q.full():
@@ -599,6 +602,9 @@ class ArenaHub:
             return False
 
     async def _writer_loop(self, target: PlayerSession | ScreenClient) -> None:
+        bound_ws = getattr(target, "ws", None)
+        my_task = asyncio.current_task()
+        unexpected_error = False
         try:
             while True:
                 text = await target.out_queue.get()
@@ -609,10 +615,33 @@ class ArenaHub:
                     await asyncio.wait_for(ws.send_text(text), timeout=1.5)
                     self.messages_out += 1
                     self.bytes_out += len(text.encode("utf-8"))
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
+                    unexpected_error = True
                     break
         except asyncio.CancelledError:
             raise
+        except Exception:
+            unexpected_error = True
+        finally:
+            if unexpected_error and bound_ws is not None and getattr(target, "ws", None) is bound_ws:
+                target.ws = None
+                if target.writer_task is my_task:
+                    target.writer_task = None
+                if isinstance(target, PlayerSession):
+                    if target.player_id in self.match_queue:
+                        self.match_queue.remove(target.player_id)
+                    if target.spectate_room_id and target.spectate_room_id in self.rooms:
+                        self.rooms[target.spectate_room_id].spectators.discard(target.player_id)
+                        target.spectate_room_id = None
+                    if target.room_id and target.room_id in self.rooms and target.disconnected_at is None:
+                        target.disconnected_at = time.monotonic()
+                    target.status = "offline"
+                try:
+                    await bound_ws.close(code=1011)
+                except Exception:
+                    pass
 
     def _start_writer(self, target: PlayerSession | ScreenClient) -> None:
         if target.writer_task and not target.writer_task.done():
@@ -1534,10 +1563,12 @@ class ArenaHub:
                 room.thief_pos = min(room.track_length, room.thief_pos + t_step)
 
             if room.police_pos >= room.thief_pos:
+                room.police_pos = room.thief_pos
                 self._finish_room(room, "police", "caught", now)
                 finished_ids.append(room_id)
                 continue
             if room.thief_pos >= room.track_length:
+                room.thief_pos = room.track_length
                 self._finish_room(room, "thief", "finish_line", now)
                 finished_ids.append(room_id)
                 continue
@@ -1582,8 +1613,7 @@ class ArenaHub:
                 try:
                     await self._tick_once()
                 except Exception:
-                    # Keep loop alive across single-tick anomalies
-                    pass
+                    logger.exception("arena tick loop error")
                 spent = time.monotonic() - step_start
                 delay = max(0.005, self.tick_interval_sec - spent)
                 await asyncio.sleep(delay)
@@ -1637,9 +1667,23 @@ class ArenaHub:
                 # Rebind socket to persistent player_id (mid-match reconnect recovery)
                 old_conn = self.players.pop(conn_player_id, None)
                 if old_conn is not None:
-                    existing.ws = old_conn.ws
+                    new_ws = old_conn.ws
                     if old_conn.writer_task and not old_conn.writer_task.done():
                         old_conn.writer_task.cancel()
+                    old_conn.writer_task = None
+                    old_conn.ws = None
+
+                    old_ws = existing.ws
+                    old_writer = existing.writer_task
+                    if old_writer and not old_writer.done():
+                        old_writer.cancel()
+                    existing.writer_task = None
+                    existing.ws = new_ws
+                    if old_ws is not None and old_ws is not new_ws:
+                        try:
+                            await old_ws.close()
+                        except Exception:
+                            pass
                     self._start_writer(existing)
                 session = existing
                 conn_player_id = requested_pid
@@ -1662,9 +1706,41 @@ class ArenaHub:
                 session.active_card = None
                 session.active_stock = 0
 
-            if session.room_id and session.room_id in self.rooms:
-                room = self.rooms[session.room_id]
+            in_room = bool(session.room_id and session.room_id in self.rooms)
+            if in_room:
                 session.status = "playing"
+            elif session.status not in ("matching", "spectating", "drafting"):
+                session.status = "idle"
+
+            rank_idx, _ = self._player_rank(session.player_id)
+            self._enqueue(
+                session,
+                _json_dumps(
+                    {
+                        "type": "joined",
+                        "player_id": session.player_id,
+                        "nickname": session.nickname,
+                        "role_pref": session.role_pref,
+                        "score": session.score,
+                        "coins": session.coins,
+                        "bounty_coins": session.bounty_coins,
+                        "next_match_buffs": list(session.next_match_buffs),
+                        "wins": session.wins,
+                        "losses": session.losses,
+                        "win_streak": session.win_streak,
+                        "lose_streak": session.lose_streak,
+                        "rank": rank_idx if session.nickname else 0,
+                        "passives": dict(session.passives),
+                        "active_card": session.active_card,
+                        "active_stock": session.active_stock,
+                        "in_room": in_room,
+                    }
+                ),
+                droppable=False,
+            )
+
+            if in_room:
+                room = self.rooms[session.room_id]
                 role = "police" if room.police_id == session.player_id else "thief"
                 self._enqueue(
                     session,
@@ -1690,33 +1766,6 @@ class ArenaHub:
                     droppable=False,
                 )
             else:
-                if session.status not in ("matching", "spectating", "drafting"):
-                    session.status = "idle"
-                rank_idx, _ = self._player_rank(session.player_id)
-                self._enqueue(
-                    session,
-                    _json_dumps(
-                        {
-                            "type": "joined",
-                            "player_id": session.player_id,
-                            "nickname": session.nickname,
-                            "role_pref": session.role_pref,
-                            "score": session.score,
-                            "coins": session.coins,
-                            "bounty_coins": session.bounty_coins,
-                            "next_match_buffs": list(session.next_match_buffs),
-                            "wins": session.wins,
-                            "losses": session.losses,
-                            "win_streak": session.win_streak,
-                            "lose_streak": session.lose_streak,
-                            "rank": rank_idx if session.nickname else 0,
-                            "passives": dict(session.passives),
-                            "active_card": session.active_card,
-                            "active_stock": session.active_stock,
-                        }
-                    ),
-                    droppable=False,
-                )
                 self._enqueue(session, self._build_lobby_snapshot_json(), droppable=True)
 
             self.peak_online = max(self.peak_online, self._online_count())
@@ -1943,6 +1992,17 @@ class ArenaHub:
                     if word_done:
                         room.thief_words += 1
                     room.thief_pos = min(room.track_length, room.thief_pos + step)
+
+                if room.police_pos >= room.thief_pos:
+                    room.police_pos = room.thief_pos
+                    self._finish_room(room, "police", "caught", now)
+                    self.rooms.pop(room.room_id, None)
+                    return conn_player_id
+                if room.thief_pos >= self.track_length_meters:
+                    room.thief_pos = self.track_length_meters
+                    self._finish_room(room, "thief", "finish_line", now)
+                    self.rooms.pop(room.room_id, None)
+                    return conn_player_id
 
                 if word_done:
                     word_msg = _json_dumps(
@@ -2336,11 +2396,13 @@ class ArenaHub:
         except Exception:
             pass
         finally:
-            self._disconnect_player(active_id)
+            await self._disconnect_player(active_id, expected_ws=ws)
 
-    def _disconnect_player(self, player_id: str) -> None:
+    async def _disconnect_player(self, player_id: str, expected_ws: Any | None = None) -> None:
         session = self.players.get(player_id)
         if session is None:
+            return
+        if expected_ws is not None and session.ws is not expected_ws:
             return
         if session.writer_task and not session.writer_task.done():
             session.writer_task.cancel()

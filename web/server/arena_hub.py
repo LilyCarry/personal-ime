@@ -149,6 +149,20 @@ _FALLBACK_RULES: dict[str, Any] = {
         "skip_draft_bonus_score": 20,
         "bounty_win_streak": 3,
     },
+    "miss_penalty": {
+        "thief": {
+            "base_sec": 0.25,
+            "step_sec": 0.085,
+            "max_sec": 0.50,
+            "decay_sec": 3.0,
+        },
+        "police": {
+            "base_sec": 0.0,
+            "step_sec": 0.0,
+            "max_sec": 0.0,
+            "decay_sec": 3.0,
+        },
+    },
 }
 
 _FALLBACK_CARDS: list[dict[str, Any]] = [
@@ -427,6 +441,12 @@ class MatchRoom:
     thief_shield: bool = False
     police_last_cast_at: float = -100.0
     thief_last_cast_at: float = -100.0
+    thief_miss_streak: int = 0
+    thief_last_miss_at: float = 0.0
+    thief_miss_lock_until: float = 0.0
+    police_miss_streak: int = 0
+    police_last_miss_at: float = 0.0
+    police_miss_lock_until: float = 0.0
     spectators: set[str] = field(default_factory=set)
     challenger_queue: list[str] = field(default_factory=list)
     finished: bool = False
@@ -714,6 +734,9 @@ class ArenaHub:
                 "shared_fever": now < room.shared_fever_until,
                 "police_debuff": room.police_debuff["id"] if room.police_debuff else None,
                 "thief_debuff": room.thief_debuff["id"] if room.thief_debuff else None,
+                "thief_stumble": bool(now < room.thief_miss_lock_until),
+                "thief_panic": int(room.thief_miss_streak),
+                "police_stumble": bool(now < room.police_miss_lock_until),
             }
         )
 
@@ -754,6 +777,56 @@ class ArenaHub:
                 "leaderboard": self._build_leaderboard(10),
             }
         )
+
+    def _miss_penalty_cfg(self, role: str) -> dict[str, Any]:
+        fallback = _FALLBACK_RULES["miss_penalty"].get(role, _FALLBACK_RULES["miss_penalty"]["police"])
+        mp = self.rules.get("miss_penalty")
+        if isinstance(mp, dict) and isinstance(mp.get(role), dict):
+            return mp[role]
+        return fallback
+
+    def _register_miss(self, room: MatchRoom, role: str, now: float) -> tuple[int, float]:
+        cfg = self._miss_penalty_cfg(role)
+        decay_sec = float(cfg.get("decay_sec", 3.0))
+        base_sec = float(cfg.get("base_sec", 0.0))
+        step_sec = float(cfg.get("step_sec", 0.0))
+        max_sec = float(cfg.get("max_sec", 0.0))
+
+        if role == "police":
+            streak = room.police_miss_streak
+            last_miss_at = room.police_last_miss_at
+        else:
+            streak = room.thief_miss_streak
+            last_miss_at = room.thief_last_miss_at
+
+        if last_miss_at > 0 and (now - last_miss_at) > decay_sec:
+            streak = 0
+        streak += 1
+        last_miss_at = now
+
+        if max_sec <= 0.0 or base_sec <= 0.0:
+            lock_sec = 0.0
+        else:
+            lock_sec = min(max_sec, base_sec + (streak - 1) * step_sec)
+
+        if role == "police":
+            room.police_miss_streak = streak
+            room.police_last_miss_at = last_miss_at
+            if lock_sec > 0.0:
+                room.police_miss_lock_until = now + lock_sec
+        else:
+            room.thief_miss_streak = streak
+            room.thief_last_miss_at = last_miss_at
+            if lock_sec > 0.0:
+                room.thief_miss_lock_until = now + lock_sec
+
+        return streak, round(lock_sec, 3)
+
+    def _clear_miss_streak(self, room: MatchRoom, role: str) -> None:
+        if role == "police":
+            room.police_miss_streak = 0
+        else:
+            room.thief_miss_streak = 0
 
     def _speed_multiplier(self, session: PlayerSession | None) -> float:
         if session is None:
@@ -1350,6 +1423,11 @@ class ArenaHub:
         is_police: bool,
         now: float,
     ) -> None:
+        bot_role = "police" if is_police else "thief"
+        bot_lock_until = room.police_miss_lock_until if is_police else room.thief_miss_lock_until
+        if now < bot_lock_until:
+            return
+
         expected_hits = bot.skill_cps * self.tick_interval_sec
         base_hits = int(expected_hits)
         if self._bot_rng.random() < (expected_hits - base_hits):
@@ -1360,7 +1438,13 @@ class ArenaHub:
         effective_hits = 0
         for _ in range(base_hits):
             if self._bot_rng.random() >= bot.typo_rate:
+                self._clear_miss_streak(room, bot_role)
                 effective_hits += 1
+            else:
+                self._register_miss(room, bot_role, now)
+                cur_lock = room.police_miss_lock_until if is_police else room.thief_miss_lock_until
+                if cur_lock > now:
+                    break
         if effective_hits <= 0:
             return
 
@@ -1808,6 +1892,33 @@ class ArenaHub:
             hit = bool(msg.get("hit", True))
             word_done = bool(msg.get("word_done", False))
             is_police = (room.police_id == session.player_id)
+            role = "police" if is_police else "thief"
+            seq = msg.get("seq")
+            client_ts = msg.get("client_ts")
+            lock_until = room.police_miss_lock_until if is_police else room.thief_miss_lock_until
+
+            if now < lock_until:
+                if seq is not None or client_ts is not None:
+                    streak = room.police_miss_streak if is_police else room.thief_miss_streak
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "ack",
+                                "seq": seq,
+                                "client_ts": client_ts,
+                                "police_pos": round(room.police_pos, 2),
+                                "thief_pos": round(room.thief_pos, 2),
+                                "police_hits": room.police_hits,
+                                "thief_hits": room.thief_hits,
+                                "miss_locked": True,
+                                "miss_lock_remain": round(lock_until - now, 3),
+                                "miss_streak": streak,
+                            }
+                        ),
+                        droppable=True,
+                    )
+                return conn_player_id
 
             if is_police:
                 room.police_last_key = key
@@ -1815,6 +1926,7 @@ class ArenaHub:
                 room.thief_last_key = key
 
             if hit:
+                self._clear_miss_streak(room, role)
                 self.boss_damage += 1
                 base_step = 0.52 * self._speed_multiplier(session)
                 if word_done:
@@ -1837,7 +1949,7 @@ class ArenaHub:
                         {
                             "type": "word_event",
                             "room_id": room.room_id,
-                            "by": "police" if is_police else "thief",
+                            "by": role,
                             "police_pos": round(room.police_pos, 2),
                             "thief_pos": round(room.thief_pos, 2),
                             "police_hits": room.police_hits,
@@ -1849,18 +1961,42 @@ class ArenaHub:
                         if t_sess is not None:
                             self._enqueue(t_sess, word_msg, droppable=True)
 
-            if "client_ts" in msg or "seq" in msg:
-                self._enqueue(
-                    session,
-                    _json_dumps(
-                        {
-                            "type": "ack",
-                            "seq": msg.get("seq"),
-                            "client_ts": msg.get("client_ts"),
-                        }
-                    ),
-                    droppable=True,
-                )
+                if seq is not None or client_ts is not None:
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "ack",
+                                "seq": seq,
+                                "client_ts": client_ts,
+                                "police_pos": round(room.police_pos, 2),
+                                "thief_pos": round(room.thief_pos, 2),
+                                "police_hits": room.police_hits,
+                                "thief_hits": room.thief_hits,
+                            }
+                        ),
+                        droppable=True,
+                    )
+            else:
+                streak, lock_sec = self._register_miss(room, role, now)
+                if seq is not None or client_ts is not None:
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "ack",
+                                "seq": seq,
+                                "client_ts": client_ts,
+                                "police_pos": round(room.police_pos, 2),
+                                "thief_pos": round(room.thief_pos, 2),
+                                "police_hits": room.police_hits,
+                                "thief_hits": room.thief_hits,
+                                "miss_lock_sec": lock_sec,
+                                "miss_streak": streak,
+                            }
+                        ),
+                        droppable=True,
+                    )
             return conn_player_id
 
         if mtype == "cast_active":

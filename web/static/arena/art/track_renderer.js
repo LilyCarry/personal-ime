@@ -1,12 +1,12 @@
 import { roundRectPath, drawTag, drawCircle } from './primitives.js';
-import { createMapAdapter } from './map_adapter.js';
+import { createMapAdapter } from './map_adapter.js?v=3';
 import {
   drawClockTower,
   drawRoadSign,
   drawMeiLake,
   drawLibrary
-} from './landmarks.js';
-import { drawRunner } from './characters.js';
+} from './landmarks.js?v=2';
+import { drawRunner } from './characters.js?v=3';
 import { drawBananaPeel, drawPropBadgeIcon } from './props.js';
 
 const KEY_POOL = 'ASDFGHJKLQWERTYUIOPZXCVBNM'.split('');
@@ -21,6 +21,174 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
   let dpr = 1;
   const cam = { x: 400, y: 580, initialized: false };
   let curZoom = 0.92;
+
+  function createRunnerState() {
+    return {
+      lastS: 0,
+      facing: 1,
+      targetFacing: 1,
+      stridePhase: 0,
+      speedNorm: 0,
+      hitPulse: 0,
+      lastHitSeq: 0,
+      trail: [],
+      lastTrailAt: -1,
+      lastSkidAt: -1,
+      initialized: false
+    };
+  }
+
+  const runnerAnim = {
+    police: createRunnerState(),
+    thief: createRunnerState()
+  };
+  const particles = [];
+
+  function spawnDustPuffs(x, y, count, color, tx = 1, ty = 0) {
+    for (let i = 0; i < count; i++) {
+      if (particles.length >= 48) {
+        particles.shift();
+      }
+      const spread = (Math.random() - 0.5) * 18;
+      const backSpeed = 14 + Math.random() * 20;
+      particles.push({
+        x: x - tx * (5 + Math.random() * 5) + (Math.random() - 0.5) * 6,
+        y: y + 10 + (Math.random() - 0.5) * 3,
+        vx: -tx * backSpeed + spread,
+        vy: -ty * backSpeed * 0.4 - 10 - Math.random() * 14,
+        life: 0.28 + Math.random() * 0.14,
+        maxLife: 0.42,
+        size: 2.6 + Math.random() * 2.2,
+        color
+      });
+    }
+  }
+
+  function stepParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= Math.exp(-dt * 5);
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+      }
+    }
+  }
+
+  function drawParticles(c) {
+    if (!particles.length) return;
+    c.save();
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      const r = p.size * (0.65 + 0.55 * (1 - alpha));
+      c.globalAlpha = alpha * 0.85;
+      c.fillStyle = p.color;
+      c.beginPath();
+      c.arc(p.x, p.y, r, 0, Math.PI * 2);
+      c.fill();
+      c.lineWidth = 1.2;
+      c.strokeStyle = palette.ink;
+      c.stroke();
+    }
+    c.restore();
+  }
+
+  function stepRunnerAnim(role, data, dt, timeSec, finishMeters) {
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
+    const st = runnerAnim[role] || runnerAnim.police;
+    const {
+      s,
+      x,
+      y,
+      tx,
+      ty,
+      hitSeq,
+      fever,
+      slipping,
+      stumble
+    } = data;
+
+    if (!st.initialized || Math.abs(s - st.lastS) > 0.15) {
+      st.lastS = s;
+      st.trail.length = 0;
+      st.speedNorm = 0;
+      st.hitPulse = 0;
+      st.targetFacing = tx >= -0.06 ? 1 : -1;
+      st.facing = st.targetFacing;
+      if (typeof hitSeq === 'number') {
+        st.lastHitSeq = hitSeq;
+      }
+      st.initialized = true;
+    }
+
+    const deltaS = Math.abs(s - st.lastS);
+    st.lastS = s;
+    const instSpeed = (deltaS * finishMeters) / safeDt;
+
+    if (typeof hitSeq === 'number') {
+      if (hitSeq > st.lastHitSeq) {
+        st.lastHitSeq = hitSeq;
+        st.hitPulse = 1.0;
+        st.stridePhase += Math.PI * 0.85;
+        st.speedNorm = Math.max(st.speedNorm, 0.72);
+        const puffColor = fever ? (Math.random() < 0.5 ? '#FACC15' : '#FF5A1F') : '#F5EFE6';
+        spawnDustPuffs(x, y, fever ? 3 : 2, puffColor, tx, ty);
+      } else if (hitSeq < st.lastHitSeq) {
+        st.lastHitSeq = hitSeq;
+      }
+    }
+
+    if (stumble && !slipping) {
+      st.speedNorm *= Math.exp(-safeDt * 18);
+      if (st.lastSkidAt < 0 || (timeSec - st.lastSkidAt) >= 0.14) {
+        spawnDustPuffs(x, y, 1, '#E7E0D0', -tx, -ty);
+        st.lastSkidAt = timeSec;
+      }
+    }
+
+    st.stridePhase += deltaS * finishMeters * 1.9;
+    const targetSpeed = (slipping || stumble) ? 0 : Math.min(1.25, instSpeed / 4.2);
+    const dampRate = targetSpeed > st.speedNorm ? 11 : 9;
+    st.speedNorm += (targetSpeed - st.speedNorm) * (1 - Math.exp(-safeDt * dampRate));
+    if (targetSpeed === 0 && st.speedNorm < 0.01) {
+      st.speedNorm = 0;
+    }
+
+    if (tx > 0.06) st.targetFacing = 1;
+    else if (tx < -0.06) st.targetFacing = -1;
+    st.facing += (st.targetFacing - st.facing) * (1 - Math.exp(-safeDt * 15));
+
+    st.hitPulse *= Math.exp(-safeDt * 11);
+    if (st.hitPulse < 0.01) {
+      st.hitPulse = 0;
+    }
+
+    if (fever && !slipping && st.speedNorm > 0.35) {
+      if (st.lastTrailAt < 0 || (timeSec - st.lastTrailAt) >= 0.05) {
+        st.trail.push({
+          x,
+          y,
+          tx,
+          ty,
+          stridePhase: st.stridePhase,
+          speedNorm: st.speedNorm,
+          facing: st.facing,
+          hitPulse: st.hitPulse * 0.5
+        });
+        if (st.trail.length > 2) {
+          st.trail.shift();
+        }
+        st.lastTrailAt = timeSec;
+      }
+    } else if (st.trail.length > 0) {
+      st.trail.length = 0;
+    }
+
+    return st;
+  }
 
   function setMapAdapter(nextAdapter) {
     if (nextAdapter) {
@@ -129,6 +297,44 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.restore();
   }
 
+  function drawVerticalScene(runnerItems, timeSec) {
+    const verticals = adapter.getVerticalRenderables(timeSec).concat(runnerItems);
+    verticals.sort((a, b) => a.sortY - b.sortY);
+    for (let i = 0; i < verticals.length; i++) {
+      verticals[i].draw(ctx);
+    }
+    adapter.drawOverhead(ctx, timeSec);
+  }
+
+  function drawFeverTrails(runners, timeSec, scale, closeChase) {
+    runners.forEach((r) => {
+      if (!r.anim || !r.anim.trail || r.anim.trail.length === 0) return;
+      r.anim.trail.forEach((g, idx) => {
+        ctx.save();
+        ctx.globalAlpha = (idx + 1) * 0.14;
+        drawRunner(ctx, {
+          role: r.role,
+          x: g.x,
+          y: g.y,
+          tx: g.tx,
+          ty: g.ty,
+          timeSec,
+          scale,
+          fever: false,
+          slipping: false,
+          stumble: false,
+          bubbleText: '',
+          stridePhase: g.stridePhase,
+          speedNorm: g.speedNorm,
+          facing: g.facing,
+          hitPulse: g.hitPulse,
+          closeChase
+        }, palette);
+        ctx.restore();
+      });
+    });
+  }
+
   function renderLobbyView(timeSec, dt) {
     const cycle = (timeSec * 0.032) % 0.82;
     const policeS = 0.08 + cycle;
@@ -146,13 +352,19 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.scale(curZoom, curZoom);
     ctx.translate(-cam.x, -cam.y);
 
-    adapter.drawTerrain(ctx, timeSec);
+    adapter.drawGround(ctx, timeSec);
 
     const runners = [
       { role: 'police', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: false, slipping: false, bubbleText: 'Z' },
       { role: 'thief', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: false, slipping: false, bubbleText: 'U' }
-    ].sort((a, b) => a.y - b.y);
-    runners.forEach((r) => drawRunner(ctx, { ...r, timeSec, scale: 1.02 }, palette));
+    ];
+    drawVerticalScene(
+      runners.map((r) => ({
+        sortY: r.y,
+        draw: (c) => drawRunner(c, { ...r, timeSec, scale: 1.02 }, palette)
+      })),
+      timeSec
+    );
     ctx.restore();
 
     // Soft top vignette so lobby cards remain crisp over scenic background
@@ -173,7 +385,12 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
         finishMeters: typeof state.match.finishMeters === 'number' ? state.match.finishMeters : null,
         policeKey: state.match.policeKey || '',
         thiefKey: state.match.thiefKey || '',
+        policeHitSeq: state.match.policeHitSeq,
+        thiefHitSeq: state.match.thiefHitSeq,
         thiefSlipping: !!state.match.thiefSlipping,
+        thiefStumble: !!state.match.thiefStumble,
+        thiefPanic: Number(state.match.thiefPanic || 0),
+        policeStumble: !!state.match.policeStumble,
         bananaS: typeof state.match.bananaS === 'number' ? state.match.bananaS : null,
         fxMode: state.match.fxMode || state.fxMode || 'normal',
         showHud: state.match.showHud !== false
@@ -200,6 +417,8 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       remainSec: 20 - (timeSec % 20),
       policeKey: KEY_POOL[pTick % KEY_POOL.length],
       thiefKey: KEY_POOL[(tTick * 5) % KEY_POOL.length],
+      policeHitSeq: pTick,
+      thiefHitSeq: tTick,
       thiefSlipping,
       bananaS: state.fxMode === 'banana' ? Math.min(0.94, thiefS + 0.012) : null,
       fxMode: state.fxMode || 'normal',
@@ -212,6 +431,39 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const m = buildPlaySample(state, timeSec);
     const pPt = adapter.sampleAt(m.policeS);
     const tPt = adapter.sampleAt(m.thiefS);
+
+    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
+    const trackLen = world.track_meters || 80;
+    const metersPerUnitS = trackLen / Math.max(0.01, finishS - 0.08);
+    const closeChase = Math.abs(m.thiefS - m.policeS) * metersPerUnitS < 6.0;
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
+    stepParticles(safeDt);
+
+    const pAnim = stepRunnerAnim('police', {
+      s: m.policeS,
+      x: pPt.x,
+      y: pPt.y,
+      tx: pPt.tx,
+      ty: pPt.ty,
+      hitSeq: m.policeHitSeq,
+      fever: m.fxMode === 'fever',
+      slipping: false,
+      stumble: !!m.policeStumble,
+      panicLevel: 0
+    }, safeDt, timeSec, metersPerUnitS);
+
+    const tAnim = stepRunnerAnim('thief', {
+      s: m.thiefS,
+      x: tPt.x,
+      y: tPt.y,
+      tx: tPt.tx,
+      ty: tPt.ty,
+      hitSeq: m.thiefHitSeq,
+      fever: m.fxMode === 'fever',
+      slipping: m.thiefSlipping,
+      stumble: !!m.thiefStumble,
+      panicLevel: Number(m.thiefPanic || 0)
+    }, safeDt, timeSec, metersPerUnitS);
 
     const isThiefCam = m.focusRole === 'thief';
     const focusPt = isThiefCam ? tPt : pPt;
@@ -228,21 +480,37 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.scale(curZoom, curZoom);
     ctx.translate(-cam.x, -cam.y);
 
-    adapter.drawTerrain(ctx, timeSec);
+    adapter.drawGround(ctx, timeSec);
 
     if (typeof m.bananaS === 'number') {
       const bPt = adapter.sampleAt(m.bananaS);
       drawBananaPeel(ctx, bPt.x, bPt.y, 1.15, bPt.angle, palette);
     }
 
-    const runners = [
-      { role: 'police', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, bubbleText: m.policeKey || '' },
-      { role: 'thief', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: m.thiefSlipping, bubbleText: m.thiefKey || '' }
-    ].sort((a, b) => a.y - b.y);
+    drawParticles(ctx);
 
-    runners.forEach((r) => {
-      drawRunner(ctx, { ...r, timeSec, scale: 1.08 }, palette);
-    });
+    const runners = [
+      { role: 'police', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, stumble: !!m.policeStumble, panicLevel: 0, bubbleText: m.policeKey || '', anim: pAnim },
+      { role: 'thief', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: m.thiefSlipping, stumble: !!m.thiefStumble, panicLevel: Number(m.thiefPanic || 0), bubbleText: m.thiefKey || '', anim: tAnim }
+    ];
+
+    drawFeverTrails(runners, timeSec, 1.08, closeChase);
+    drawVerticalScene(
+      runners.map((r) => ({
+        sortY: r.y,
+        draw: (c) => drawRunner(c, {
+          ...r,
+          timeSec,
+          scale: 1.08,
+          stridePhase: r.anim.stridePhase,
+          speedNorm: r.anim.speedNorm,
+          facing: r.anim.facing,
+          hitPulse: r.anim.hitPulse,
+          closeChase
+        }, palette)
+      })),
+      timeSec
+    );
     ctx.restore();
 
     const focusScreenX = (focusPt.x - cam.x) * curZoom + viewW / 2;
@@ -262,8 +530,6 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       ctx.strokeRect(3, 3, viewW - 6, viewH - 6);
     }
 
-    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
-    const trackLen = world.track_meters || 80;
     const finPt = adapter.sampleAt(finishS);
     const finScreenX = (finPt.x - cam.x) * curZoom + viewW / 2;
     const finScreenY = (finPt.y - cam.y) * curZoom + viewH / 2 + 12;
@@ -382,6 +648,39 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const pPt = adapter.sampleAt(m.policeS);
     const tPt = adapter.sampleAt(m.thiefS);
 
+    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
+    const trackLen = world.track_meters || 80;
+    const metersPerUnitS = trackLen / Math.max(0.01, finishS - 0.08);
+    const closeChase = Math.abs(m.thiefS - m.policeS) * metersPerUnitS < 6.0;
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
+    stepParticles(safeDt);
+
+    const pAnim = stepRunnerAnim('police', {
+      s: m.policeS,
+      x: pPt.x,
+      y: pPt.y,
+      tx: pPt.tx,
+      ty: pPt.ty,
+      hitSeq: m.policeHitSeq,
+      fever: m.fxMode === 'fever',
+      slipping: false,
+      stumble: !!m.policeStumble,
+      panicLevel: 0
+    }, safeDt, timeSec, metersPerUnitS);
+
+    const tAnim = stepRunnerAnim('thief', {
+      s: m.thiefS,
+      x: tPt.x,
+      y: tPt.y,
+      tx: tPt.tx,
+      ty: tPt.ty,
+      hitSeq: m.thiefHitSeq,
+      fever: m.fxMode === 'fever',
+      slipping: !!m.thiefSlipping,
+      stumble: !!m.thiefStumble,
+      panicLevel: Number(m.thiefPanic || 0)
+    }, safeDt, timeSec, metersPerUnitS);
+
     const midX = (pPt.x + tPt.x) * 0.5;
     const midY = (pPt.y + tPt.y) * 0.5;
     const spanX = Math.abs(pPt.x - tPt.x) + 220;
@@ -395,20 +694,38 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.scale(curZoom, curZoom);
     ctx.translate(-cam.x, -cam.y);
 
-    adapter.drawTerrain(ctx, timeSec);
+    adapter.drawGround(ctx, timeSec);
 
     if (typeof m.bananaS === 'number') {
       const bPt = adapter.sampleAt(m.bananaS);
       drawBananaPeel(ctx, bPt.x, bPt.y, 1.25, bPt.angle, palette);
     }
 
-    const runners = [
-      { role: 'police', name: m.policeName || '警察', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, bubbleText: m.policeKey || 'F' },
-      { role: 'thief', name: m.thiefName || '小偷', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: !!m.thiefSlipping, bubbleText: m.thiefKey || 'J' }
-    ].sort((a, b) => a.y - b.y);
+    drawParticles(ctx);
 
+    const runners = [
+      { role: 'police', name: m.policeName || '警察', x: pPt.x, y: pPt.y, tx: pPt.tx, ty: pPt.ty, fever: m.fxMode === 'fever', slipping: false, stumble: !!m.policeStumble, panicLevel: 0, bubbleText: m.policeKey || 'F', anim: pAnim },
+      { role: 'thief', name: m.thiefName || '小偷', x: tPt.x, y: tPt.y, tx: tPt.tx, ty: tPt.ty, fever: m.fxMode === 'fever', slipping: !!m.thiefSlipping, stumble: !!m.thiefStumble, panicLevel: Number(m.thiefPanic || 0), bubbleText: m.thiefKey || 'J', anim: tAnim }
+    ];
+
+    drawFeverTrails(runners, timeSec, 1.12, closeChase);
+    drawVerticalScene(
+      runners.map((r) => ({
+        sortY: r.y,
+        draw: (c) => drawRunner(c, {
+          ...r,
+          timeSec,
+          scale: 1.12,
+          stridePhase: r.anim.stridePhase,
+          speedNorm: r.anim.speedNorm,
+          facing: r.anim.facing,
+          hitPulse: r.anim.hitPulse,
+          closeChase
+        }, palette)
+      })),
+      timeSec
+    );
     runners.forEach((r) => {
-      drawRunner(ctx, { ...r, timeSec, scale: 1.12 }, palette);
       drawTag(
         ctx,
         r.name,
@@ -421,8 +738,6 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     });
     ctx.restore();
 
-    const finishS = typeof adapter.finishS === 'number' ? adapter.finishS : 0.94;
-    const trackLen = world.track_meters || 80;
     const metersApart = Math.max(0, ((m.thiefS - m.policeS) / Math.max(0.01, finishS - 0.08)) * trackLen);
     const thiefFinishMeters = typeof m.finishMeters === 'number'
       ? Math.max(0, m.finishMeters)
@@ -454,7 +769,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
 
-    adapter.drawTerrain(ctx, timeSec);
+    adapter.drawGround(ctx, timeSec);
 
     const rooms = state.rooms || [
       { label: '2房', ps: ((0.14 + timeSec * 0.022) % 0.85) + 0.05, ts: Math.min(0.95, ((0.14 + timeSec * 0.022) % 0.85) + 0.12) },
@@ -507,30 +822,37 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       drawBananaPeel(ctx, bPt.x, bPt.y, 1.9, bPt.angle, palette);
     }
 
-    drawRunner(ctx, {
-      role: 'police',
-      x: fp.x,
-      y: fp.y,
-      tx: fp.tx,
-      ty: fp.ty,
-      timeSec,
-      scale: 1.85,
-      fever: state.fxMode === 'fever',
-      bubbleText: featured.policeKey || 'F'
-    }, palette);
-
-    drawRunner(ctx, {
-      role: 'thief',
-      x: ft.x,
-      y: ft.y,
-      tx: ft.tx,
-      ty: ft.ty,
-      timeSec,
-      scale: 1.85,
-      fever: state.fxMode === 'fever',
-      slipping: !!featured.slipping,
-      bubbleText: featured.thiefKey || 'J'
-    }, palette);
+    drawVerticalScene([
+      {
+        sortY: fp.y,
+        draw: (c) => drawRunner(c, {
+          role: 'police',
+          x: fp.x,
+          y: fp.y,
+          tx: fp.tx,
+          ty: fp.ty,
+          timeSec,
+          scale: 1.85,
+          fever: state.fxMode === 'fever',
+          bubbleText: featured.policeKey || 'F'
+        }, palette)
+      },
+      {
+        sortY: ft.y,
+        draw: (c) => drawRunner(c, {
+          role: 'thief',
+          x: ft.x,
+          y: ft.y,
+          tx: ft.tx,
+          ty: ft.ty,
+          timeSec,
+          scale: 1.85,
+          fever: state.fxMode === 'fever',
+          slipping: !!featured.slipping,
+          bubbleText: featured.thiefKey || 'J'
+        }, palette)
+      }
+    ], timeSec);
 
     ctx.restore();
 

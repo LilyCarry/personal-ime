@@ -517,3 +517,223 @@ def test_arena_active_tier_merge_downgrade_and_reject(tmp_path: Path, monkeypatc
             assert r_rep["ok"] is True
             assert r_rep["active_card"] == "banana_peel"
             assert r_rep["active_stock"] == 1
+
+
+def test_arena_thief_miss_penalty_lock_escalation_and_reset(tmp_path: Path, monkeypatch) -> None:
+    import web.server.arena_hub as arena_hub_mod
+
+    clock = {"t": 100.0}
+    monkeypatch.setattr(arena_hub_mod.time, "monotonic", lambda: clock["t"])
+
+    app = create_app(db_path=tmp_path / "miss_penalty.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_p,
+            client.websocket_connect("/ws/arena") as ws_t,
+            client.websocket_connect("/ws/arena") as ws_spec,
+        ):
+            ws_p.send_json({"type": "join", "player_id": "p_mp_police", "nickname": "Cop", "role_pref": "police"})
+            _recv_until_type(ws_p, {"joined"})
+            ws_t.send_json({"type": "join", "player_id": "p_mp_thief", "nickname": "Rob", "role_pref": "thief"})
+            _recv_until_type(ws_t, {"joined"})
+            ws_spec.send_json({"type": "join", "player_id": "p_mp_spec", "nickname": "Spec", "role_pref": "auto"})
+            _recv_until_type(ws_spec, {"joined"})
+
+            ws_p.send_json({"type": "queue", "role_pref": "police"})
+            ws_t.send_json({"type": "queue", "role_pref": "thief"})
+            m_p = _recv_until_type(ws_p, {"match_found"})
+            m_t = _recv_until_type(ws_t, {"match_found"})
+            assert m_p["role"] == "police"
+            assert m_t["role"] == "thief"
+            room_id = m_t["room_id"]
+
+            ws_spec.send_json({"type": "spectate", "room_id": room_id})
+            init_tick = _recv_until_type(ws_spec, {"room_tick"})
+            assert init_tick["thief_stumble"] is False
+            assert init_tick["thief_panic"] == 0
+
+            # 1. Police wrong key does not lock by default (0.0s)
+            ws_p.send_json({"type": "input", "key": "x", "hit": False, "seq": 10})
+            ack_p_miss = _recv_until_type(ws_p, {"ack"})
+            assert ack_p_miss["seq"] == 10
+            assert ack_p_miss["miss_lock_sec"] == 0.0
+            assert ack_p_miss["miss_streak"] == 1
+
+            ws_p.send_json({"type": "input", "key": "a", "hit": True, "seq": 11})
+            ack_p_hit = _recv_until_type(ws_p, {"ack"})
+            assert ack_p_hit["police_hits"] == 1
+
+            # 2. Thief 1st wrong key triggers 0.25s lock and blocks hits during lock window
+            ws_t.send_json({"type": "input", "key": "q", "hit": False, "seq": 20})
+            ack_t1 = _recv_until_type(ws_t, {"ack"})
+            assert ack_t1["miss_streak"] == 1
+            assert ack_t1["miss_lock_sec"] == 0.25
+            pos_locked = ack_t1["thief_pos"]
+
+            clock["t"] += 0.10
+            ws_t.send_json({"type": "input", "key": "a", "hit": True, "seq": 21})
+            ack_t_blocked = _recv_until_type(ws_t, {"ack"})
+            assert ack_t_blocked["miss_locked"] is True
+            assert ack_t_blocked["thief_hits"] == 0
+            assert ack_t_blocked["thief_pos"] == pos_locked
+            assert ack_t_blocked["miss_streak"] == 1
+
+            # Double-tapping miss while locked does not increment streak
+            ws_t.send_json({"type": "input", "key": "w", "hit": False, "seq": 22})
+            ack_t_dbl = _recv_until_type(ws_t, {"ack"})
+            assert ack_t_dbl["miss_locked"] is True
+            assert ack_t_dbl["miss_streak"] == 1
+
+            # Verify room_tick payload includes thief_stumble=True and thief_panic=1
+            ws_spec.send_json({"type": "spectate", "room_id": room_id})
+            locked_tick = _recv_until_type(ws_spec, {"room_tick"})
+            for _ in range(10):
+                if locked_tick.get("thief_stumble") is True:
+                    break
+                ws_spec.send_json({"type": "spectate", "room_id": room_id})
+                locked_tick = _recv_until_type(ws_spec, {"room_tick"})
+            assert locked_tick["thief_stumble"] is True
+            assert locked_tick["thief_panic"] == 1
+            assert locked_tick["police_stumble"] is False
+
+            # 3. Escalation curve: 0.25 -> 0.335 -> 0.42 -> 0.50 cap
+            expected_locks = [(2, 0.335), (3, 0.42), (4, 0.5), (5, 0.5)]
+            seq = 30
+            for exp_streak, exp_lock in expected_locks:
+                clock["t"] += 0.60
+                ws_t.send_json({"type": "input", "key": "z", "hit": False, "seq": seq})
+                ack_esc = _recv_until_type(ws_t, {"ack"})
+                assert ack_esc["miss_streak"] == exp_streak
+                assert ack_esc["miss_lock_sec"] == exp_lock
+                seq += 1
+
+            # 4. Clean thief hit after lock expires resets thief_miss_streak to 0
+            clock["t"] += 0.60
+            ws_t.send_json({"type": "input", "key": "p", "hit": True, "seq": 40})
+            ack_clean = _recv_until_type(ws_t, {"ack"})
+            assert ack_clean["thief_hits"] == 1
+            assert ack_clean["thief_pos"] > pos_locked
+
+            ws_spec.send_json({"type": "spectate", "room_id": room_id})
+            clean_tick = _recv_until_type(ws_spec, {"room_tick"})
+            for _ in range(10):
+                if clean_tick.get("thief_hits") == 1:
+                    break
+                ws_spec.send_json({"type": "spectate", "room_id": room_id})
+                clean_tick = _recv_until_type(ws_spec, {"room_tick"})
+            assert clean_tick["thief_hits"] == 1
+            assert clean_tick["thief_stumble"] is False
+            assert clean_tick["thief_panic"] == 0
+
+            # Subsequent miss starts back at 0.25s (streak 1)
+            ws_t.send_json({"type": "input", "key": "m", "hit": False, "seq": 41})
+            ack_reset = _recv_until_type(ws_t, {"ack"})
+            assert ack_reset["miss_streak"] == 1
+            assert ack_reset["miss_lock_sec"] == 0.25
+
+
+def test_arena_police_wrong_key_no_lock(tmp_path: Path, monkeypatch) -> None:
+    import web.server.arena_hub as arena_hub_mod
+
+    clock = {"t": 200.0}
+    monkeypatch.setattr(arena_hub_mod.time, "monotonic", lambda: clock["t"])
+
+    app = create_app(db_path=tmp_path / "police_nolock.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_p,
+            client.websocket_connect("/ws/arena") as ws_t,
+        ):
+            ws_p.send_json({"type": "join", "player_id": "p_pol_1", "nickname": "Cop1", "role_pref": "police"})
+            _recv_until_type(ws_p, {"joined"})
+            ws_t.send_json({"type": "join", "player_id": "p_thf_1", "nickname": "Rob1", "role_pref": "thief"})
+            _recv_until_type(ws_t, {"joined"})
+
+            ws_p.send_json({"type": "queue", "role_pref": "police"})
+            ws_t.send_json({"type": "queue", "role_pref": "thief"})
+            _recv_until_type(ws_p, {"match_found"})
+            _recv_until_type(ws_t, {"match_found"})
+
+            # Repeated police misses never lock and never block immediate hit
+            for seq in (1, 2, 3):
+                ws_p.send_json({"type": "input", "key": "q", "hit": False, "seq": seq})
+                ack_m = _recv_until_type(ws_p, {"ack"})
+                assert ack_m["miss_lock_sec"] == 0.0
+                assert ack_m["miss_streak"] == seq
+                assert "miss_locked" not in ack_m
+
+            clock["t"] += 0.01
+            ws_p.send_json({"type": "input", "key": "a", "hit": True, "seq": 4})
+            ack_h = _recv_until_type(ws_p, {"ack"})
+            assert ack_h["police_hits"] == 1
+            assert ack_h["police_pos"] > 0.0
+
+
+def test_arena_miss_penalty_decay_and_bot_lock() -> None:
+    from web.server.arena_hub import BotProfile, MatchRoom, PlayerSession
+
+    hub = ArenaHub()
+    room = MatchRoom(
+        room_id="r_decay",
+        police_id="ghost_p",
+        thief_id="bot_t",
+        police_name="GhostP",
+        thief_name="BotT",
+        started_at=10.0,
+    )
+
+    # Escalate to streak 2, then idle past decay_sec (3.0s) -> resets streak to 1
+    s1, l1 = hub._register_miss(room, "thief", 20.0)
+    assert (s1, l1) == (1, 0.25)
+    s2, l2 = hub._register_miss(room, "thief", 20.5)
+    assert (s2, l2) == (2, 0.335)
+    s3, l3 = hub._register_miss(room, "thief", 24.0)
+    assert (s3, l3) == (1, 0.25)
+
+    # Bot thief typo triggers lock and skips movement during lock window
+    bot = BotProfile(bot_id="bot_t", nickname="BotT", skill_cps=10.0, typo_rate=0.5)
+    sess = PlayerSession(player_id="bot_t", nickname="BotT", is_bot=True, bot_enabled=True)
+
+    class _TypoFirstRng:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def random(self) -> float:
+            self.calls += 1
+            # First random() is typo check for 1st hit -> typo (< 0.5)
+            return 0.1
+
+        def choice(self, seq):
+            return seq[0]
+
+    hub._bot_rng = _TypoFirstRng()  # type: ignore[assignment]
+    room2 = MatchRoom(
+        room_id="r_bot_lock",
+        police_id="ghost_p",
+        thief_id="bot_t",
+        police_name="GhostP",
+        thief_name="BotT",
+        started_at=10.0,
+    )
+    start_pos = room2.thief_pos
+    hub._advance_bot_in_room(room2, sess, bot, is_police=False, now=30.0)
+    assert room2.thief_miss_streak == 1
+    assert room2.thief_miss_lock_until == 30.25
+    assert room2.thief_pos == start_pos
+
+    # Within lock window (t=30.10), bot does not move even if hits would succeed
+    class _HitRng:
+        def random(self) -> float:
+            return 0.99
+
+        def choice(self, seq):
+            return seq[0]
+
+    hub._bot_rng = _HitRng()  # type: ignore[assignment]
+    hub._advance_bot_in_room(room2, sess, bot, is_police=False, now=30.10)
+    assert room2.thief_pos == start_pos
+
+    # After lock expires (t=30.30), bot hits & clears streak
+    hub._advance_bot_in_room(room2, sess, bot, is_police=False, now=30.30)
+    assert room2.thief_miss_streak == 0
+    assert room2.thief_pos > start_pos

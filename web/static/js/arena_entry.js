@@ -1,7 +1,7 @@
-import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=2';
-import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=3';
+import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=3';
+import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=6';
 import { cardSvgIcon } from '/static/arena/art/props.js';
-import { createCardVfxEngine } from '/static/arena/art/card_vfx.js';
+import { createCardVfxEngine } from '/static/arena/art/card_vfx.js?v=2';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
@@ -222,13 +222,13 @@ function resolveEndpoints(epCfg) {
   const [publicCfgRes, mapCfg, themeCfg, wordBankCfg] = await Promise.all([
     loadJson(`${apiOrigin}/api/arena/public-config`).catch(async () => {
       const [rules, cardsObj] = await Promise.all([
-        loadJson('/static/arena/config/rules.json?v=2'),
+        loadJson('/static/arena/config/rules.json?v=3'),
         loadJson('/static/arena/config/cards.json?v=2')
       ]);
       return { rules, cards: cardsObj.cards };
     }),
-    loadJson('/static/arena/config/map_houde.json'),
-    loadJson('/static/arena/config/theme.json'),
+    loadJson('/static/arena/config/map_houde.json?v=2'),
+    loadJson('/static/arena/config/theme.json?v=3'),
     loadJson('/static/arena/config/word_bank.json?v=1').catch(() => ({}))
   ]);
 
@@ -930,7 +930,14 @@ function resolveEndpoints(epCfg) {
     thiefKey: '',
     fxMode: 'normal',
     bananaS: null,
-    thiefSlipping: false
+    thiefSlipping: false,
+    thiefStumble: false,
+    thiefPanic: 0,
+    policeStumble: false,
+    policeHitSeq: 0,
+    thiefHitSeq: 0,
+    lastServerPoliceHits: 0,
+    lastServerThiefHits: 0
   };
 
   function renderSpectateQueueUi() {
@@ -967,6 +974,11 @@ function resolveEndpoints(epCfg) {
         thiefKey: spectateState.thiefKey,
         bananaS: spectateState.bananaS,
         thiefSlipping: spectateState.thiefSlipping,
+        thiefStumble: spectateState.thiefStumble,
+        thiefPanic: spectateState.thiefPanic,
+        policeStumble: spectateState.policeStumble,
+        policeHitSeq: spectateState.policeHitSeq,
+        thiefHitSeq: spectateState.thiefHitSeq,
         fxMode: spectateState.fxMode
       }
     }, timeSec, dt);
@@ -1038,8 +1050,27 @@ function resolveEndpoints(epCfg) {
     autoCompleteMs: 420,
     shakeCur: false,
     lastVisFlags: '',
+    missStreak: 0,
+    lastMissAt: 0,
+    missLockUntil: 0,
+    thiefStumble: false,
+    thiefPanic: 0,
+    policeStumble: false,
+    policeHitSeq: 0,
+    thiefHitSeq: 0,
+    lastServerPoliceHits: 0,
+    lastServerThiefHits: 0,
+    panicLockTimer: null,
     keyMap: {}
   };
+
+  function clearPanicLockTimer() {
+    if (match.panicLockTimer) {
+      clearTimeout(match.panicLockTimer);
+      match.panicLockTimer = null;
+    }
+    matchKbRows.classList.remove('is-panic-locked');
+  }
 
   function getPassiveLv(cardId) {
     const found = profile.slots.passives.find((s) => s && s.id === cardId);
@@ -1081,6 +1112,18 @@ function resolveEndpoints(epCfg) {
     const serverThiefS = metersToS(msg.thief_pos, trackLen, finS);
 
     const myIsPolice = match.myRole === 'police';
+    if (typeof msg.police_hits === 'number') {
+      if (!myIsPolice && msg.police_hits > match.lastServerPoliceHits) {
+        match.policeHitSeq += Math.max(1, msg.police_hits - match.lastServerPoliceHits);
+      }
+      match.lastServerPoliceHits = msg.police_hits;
+    }
+    if (typeof msg.thief_hits === 'number') {
+      if (myIsPolice && msg.thief_hits > match.lastServerThiefHits) {
+        match.thiefHitSeq += Math.max(1, msg.thief_hits - match.lastServerThiefHits);
+      }
+      match.lastServerThiefHits = msg.thief_hits;
+    }
     const serverMyHits = myIsPolice ? msg.police_hits : msg.thief_hits;
     const inFlightHits = typeof serverMyHits === 'number'
       ? Math.max(0, Math.min(6, match.sentHits - serverMyHits))
@@ -1331,6 +1374,13 @@ function resolveEndpoints(epCfg) {
       return;
     }
 
+    if (now < match.missLockUntil) {
+      match.shakeCur = true;
+      renderSyllables();
+      matchToast.textContent = `手慌卡顿 ${((match.missLockUntil - now) / 1000).toFixed(2)}s`;
+      return;
+    }
+
     if (now < match.faultyUntil && match.faultyRedKey && getPassiveLv('debounce_shield') === 0) {
       if (rawLower === match.faultyRedKey) {
         match.faultyRedKey = '';
@@ -1379,8 +1429,14 @@ function resolveEndpoints(epCfg) {
 
     if (hit) {
       vibrateHit();
+      match.missStreak = 0;
       match.hits += 1;
       match.sentHits += 1;
+      if (match.myRole === 'police') {
+        match.policeHitSeq += 1;
+      } else {
+        match.thiefHitSeq += 1;
+      }
       match.combo += 1;
       match.shakeCur = false;
       const chargeGain = fuzzyStep ? 2 : 1;
@@ -1430,7 +1486,43 @@ function resolveEndpoints(epCfg) {
       match.misses += 1;
       match.combo = 0;
       match.shakeCur = true;
-      matchToast.textContent = '敲错了，点亮橙键继续';
+
+      const penaltyMap = rulesCfg.miss_penalty || {};
+      const fallbackPenalty = match.myRole === 'thief'
+        ? { base_sec: 0.25, step_sec: 0.085, max_sec: 0.50, decay_sec: 3.0 }
+        : { base_sec: 0, step_sec: 0, max_sec: 0, decay_sec: 3.0 };
+      const pCfg = penaltyMap[match.myRole] || fallbackPenalty;
+      const baseSec = Number(pCfg.base_sec ?? fallbackPenalty.base_sec);
+      const stepSec = Number(pCfg.step_sec ?? fallbackPenalty.step_sec);
+      const maxSec = Number(pCfg.max_sec ?? fallbackPenalty.max_sec);
+      const decaySec = Number(pCfg.decay_sec ?? fallbackPenalty.decay_sec);
+
+      if (match.lastMissAt > 0 && (now - match.lastMissAt) > decaySec * 1000) {
+        match.missStreak = 0;
+      }
+      match.missStreak += 1;
+      match.lastMissAt = now;
+
+      const lockSec = (baseSec > 0 && maxSec > 0)
+        ? Math.min(maxSec, baseSec + (match.missStreak - 1) * stepSec)
+        : 0;
+
+      if (lockSec > 0) {
+        match.missLockUntil = now + lockSec * 1000;
+        matchKbRows.classList.remove('is-panic-locked');
+        void matchKbRows.offsetWidth;
+        matchKbRows.classList.add('is-panic-locked');
+        if (match.panicLockTimer) {
+          clearTimeout(match.panicLockTimer);
+        }
+        match.panicLockTimer = setTimeout(() => {
+          match.panicLockTimer = null;
+          matchKbRows.classList.remove('is-panic-locked');
+        }, Math.ceil(lockSec * 1000));
+        matchToast.textContent = `手慌失误 x${match.missStreak} · 卡顿 ${lockSec.toFixed(2)}s`;
+      } else {
+        matchToast.textContent = '敲错了，点亮橙键继续';
+      }
       renderSyllables();
     }
 
@@ -1483,6 +1575,7 @@ function resolveEndpoints(epCfg) {
 
   function beginLiveMatch(msg) {
     clearTransientTimers();
+    clearPanicLockTimer();
     const myRole = msg.role === 'thief' ? 'thief' : 'police';
     const trackLen = Number(msg.track_length || rulesCfg.match?.track_length_meters || 80);
     const finS = mapAdapter.finishS || 0.94;
@@ -1537,6 +1630,16 @@ function resolveEndpoints(epCfg) {
     match.myKeyBubble = '';
     match.oppKeyBubble = '';
     match.lastVisFlags = '';
+    match.missStreak = 0;
+    match.lastMissAt = 0;
+    match.missLockUntil = 0;
+    match.thiefStumble = false;
+    match.thiefPanic = 0;
+    match.policeStumble = false;
+    match.policeHitSeq = 0;
+    match.thiefHitSeq = 0;
+    match.lastServerPoliceHits = Number(msg.police_hits ?? 0);
+    match.lastServerThiefHits = Number(msg.thief_hits ?? 0);
 
     matchRoleTag.textContent = myRole === 'police' ? '我是警察' : '我是小偷';
     matchRoleTag.classList.toggle('is-thief', myRole === 'thief');
@@ -1648,6 +1751,11 @@ function resolveEndpoints(epCfg) {
         const inChaosWindow = now < match.dialectUntil;
         loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
         match.sentHits += 1;
+        if (match.myRole === 'police') {
+          match.policeHitSeq += 1;
+        } else {
+          match.thiefHitSeq += 1;
+        }
         const finS = mapAdapter.finishS || 0.94;
         const spanS = Math.max(0.1, finS - 0.08);
         const autoStep = ((estimateHitMeters(true, now) * 0.92) / Math.max(10, match.trackLength)) * spanS;
@@ -1688,6 +1796,13 @@ function resolveEndpoints(epCfg) {
     else if (now < match.blackoutUntil) fxMode = 'blackout';
     else if (now < match.thiefSlipUntil || match.oppSlipping) fxMode = 'banana';
 
+    const localPanicLocked = now < match.missLockUntil;
+    const thiefStumble = match.thiefStumble || (match.myRole === 'thief' && localPanicLocked);
+    const policeStumble = match.policeStumble || (match.myRole === 'police' && localPanicLocked);
+    const thiefPanic = match.myRole === 'thief'
+      ? Math.max(match.thiefPanic, localPanicLocked ? match.missStreak : 0)
+      : match.thiefPanic;
+
     matchRenderer.render({
       viewMode: 'play',
       match: {
@@ -1699,6 +1814,11 @@ function resolveEndpoints(epCfg) {
         policeKey: match.myRole === 'police' ? match.myKeyBubble : match.oppKeyBubble,
         thiefKey: match.myRole === 'thief' ? match.myKeyBubble : match.oppKeyBubble,
         thiefSlipping: (now < match.thiefSlipUntil) || match.oppSlipping,
+        thiefStumble,
+        thiefPanic,
+        policeStumble,
+        policeHitSeq: match.policeHitSeq,
+        thiefHitSeq: match.thiefHitSeq,
         bananaS: fxMode === 'banana' ? match.bananaS : null,
         fxMode,
         showHud: true
@@ -1710,6 +1830,7 @@ function resolveEndpoints(epCfg) {
     match.active = false;
     match.roomId = null;
     clearTransientTimers();
+    clearPanicLockTimer();
     sendWs({ type: 'quit_match' });
     showView('lobby');
   });
@@ -2568,6 +2689,9 @@ function resolveEndpoints(epCfg) {
           match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
           reconcileMatchPositions(msg, now);
           match.remainSec = Number(msg.remain_sec ?? match.remainSec);
+          match.thiefStumble = Boolean(msg.thief_stumble);
+          match.thiefPanic = Number(msg.thief_panic ?? 0);
+          match.policeStumble = Boolean(msg.police_stumble);
           match.oppKeyBubble = match.myRole === 'police'
             ? String(msg.thief_key || '').toUpperCase()
             : String(msg.police_key || '').toUpperCase();
@@ -2578,6 +2702,21 @@ function resolveEndpoints(epCfg) {
           spectateState.remainSec = Number(msg.remain_sec ?? spectateState.remainSec);
           spectateState.policeKey = String(msg.police_key || '').toUpperCase();
           spectateState.thiefKey = String(msg.thief_key || '').toUpperCase();
+          spectateState.thiefStumble = Boolean(msg.thief_stumble);
+          spectateState.thiefPanic = Number(msg.thief_panic ?? 0);
+          spectateState.policeStumble = Boolean(msg.police_stumble);
+          if (typeof msg.police_hits === 'number') {
+            if (msg.police_hits > spectateState.lastServerPoliceHits) {
+              spectateState.policeHitSeq += Math.max(1, msg.police_hits - spectateState.lastServerPoliceHits);
+            }
+            spectateState.lastServerPoliceHits = msg.police_hits;
+          }
+          if (typeof msg.thief_hits === 'number') {
+            if (msg.thief_hits > spectateState.lastServerThiefHits) {
+              spectateState.thiefHitSeq += Math.max(1, msg.thief_hits - spectateState.lastServerThiefHits);
+            }
+            spectateState.lastServerThiefHits = msg.thief_hits;
+          }
           if (msg.shared_fever) spectateState.fxMode = 'fever';
           else if (msg.police_debuff === 'banana_peel' || msg.thief_debuff === 'banana_peel') spectateState.fxMode = 'banana';
           else spectateState.fxMode = 'normal';
@@ -2603,6 +2742,7 @@ function resolveEndpoints(epCfg) {
 
       case 'match_end':
         match.active = false;
+        clearPanicLockTimer();
         match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
         match.targetPoliceS = metersToS(msg.police_pos, match.trackLength, mapAdapter.finishS || 0.94);
         match.targetThiefS = metersToS(msg.thief_pos, match.trackLength, mapAdapter.finishS || 0.94);
@@ -2663,6 +2803,13 @@ function resolveEndpoints(epCfg) {
         spectateState.thiefS = metersToS(14, spectateState.trackLength, mapAdapter.finishS || 0.94);
         spectateState.targetPoliceS = 0.08;
         spectateState.targetThiefS = spectateState.thiefS;
+        spectateState.thiefStumble = false;
+        spectateState.thiefPanic = 0;
+        spectateState.policeStumble = false;
+        spectateState.policeHitSeq = 0;
+        spectateState.thiefHitSeq = 0;
+        spectateState.lastServerPoliceHits = Number(msg.police_hits ?? 0);
+        spectateState.lastServerThiefHits = Number(msg.thief_hits ?? 0);
         spectateTitle.textContent = `#${msg.police_rank} ${spectateState.policeName}(警) vs #${msg.thief_rank} ${spectateState.thiefName}(匪)`;
         specPoliceInfo.textContent = `#${msg.police_rank} ${spectateState.policeName} · ${msg.police_streak}连胜`;
         specThiefInfo.textContent = `#${msg.thief_rank} ${spectateState.thiefName} · ${msg.thief_streak}连胜`;

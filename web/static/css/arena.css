@@ -48,6 +48,7 @@ body {
   height: 100dvh;
   margin: 0 auto;
   padding: max(6px, env(safe-area-inset-top)) 10px max(8px, env(safe-area-inset-bottom));
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1072,6 +1073,24 @@ body {
 .kb-rows.is-banana-stun {
   opacity: 0.48;
   filter: grayscale(0.45);
+}
+
+.kb-rows.is-panic-locked {
+  animation: panic-shake 0.22s ease;
+}
+
+.kb-rows.is-panic-locked .vkey {
+  opacity: 0.72;
+  border-color: #dc2626;
+  box-shadow: 0 3px 0 #b91c1c, 0 0 0 2px rgba(245, 158, 11, 0.45);
+}
+
+@keyframes panic-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
 }
 
 .kb-row {

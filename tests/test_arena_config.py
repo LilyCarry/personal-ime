@@ -33,6 +33,10 @@ def test_arena_rules_and_theme_schemas() -> None:
     assert rules["input_feedback"]["vibrate_on_miss_ms"] == 0
     assert rules["roguelike"]["max_passive_slots"] == 4
     assert rules["roguelike"]["max_active_slots"] == 1
+    thief_mp = rules["miss_penalty"]["thief"]
+    assert 0.25 <= thief_mp["base_sec"] <= thief_mp["max_sec"] <= 0.50
+    assert thief_mp["step_sec"] > 0
+    assert rules["miss_penalty"]["police"]["base_sec"] == 0.0
 
     assert "map_palette" in theme
     assert "vfx_timings" in theme

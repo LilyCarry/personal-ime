@@ -30,5 +30,19 @@
     "draft_auto_pick_sec": 6,
     "skip_draft_bonus_score": 20,
     "bounty_win_streak": 3
+  },
+  "miss_penalty": {
+    "thief": {
+      "base_sec": 0.25,
+      "step_sec": 0.085,
+      "max_sec": 0.50,
+      "decay_sec": 3.0
+    },
+    "police": {
+      "base_sec": 0.0,
+      "step_sec": 0.0,
+      "max_sec": 0.0,
+      "decay_sec": 3.0
+    }
   }
 }

@@ -9,6 +9,7 @@
     body {
       margin: 0;
       padding: 12px;
+      overflow-x: hidden;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background: #F6F1E7;
       color: #18181B;
@@ -77,6 +78,7 @@
       flex-direction: column;
       gap: 10px;
       padding: 12px;
+      overflow: hidden;
       background: #FFFFFF;
       border: 2px solid #18181B;
       border-radius: 12px;
@@ -290,13 +292,6 @@
       animation: none !important;
       opacity: 0 !important;
     }
-    .stage-slam { animation: stage-slam 0.14s ease-out; }
-    @keyframes stage-slam {
-      0% { transform: translate(0, 0); }
-      30% { transform: translate(-2px, 3px); }
-      65% { transform: translate(2px, -2px); }
-      100% { transform: translate(0, 0); }
-    }
     .card-inner {
       position: relative;
       width: 100%;
@@ -400,11 +395,13 @@
       box-shadow: 2px 2px 0 #18181B;
     }
     .draft-bottom {
-      height: 48px;
-      padding: 0 10px;
+      min-height: 48px;
+      height: auto;
+      padding: 4px 10px;
       background: #EDE6D6;
       border-top: 2px solid #18181B;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -452,6 +449,78 @@
       gap: 6px;
       box-shadow: 2px 2px 0 #18181B;
     }
+
+    /* 按键动作实测控制台 */
+    .keytest-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      background: #EDE6D6;
+      border: 2px solid #18181B;
+      border-radius: 10px;
+      box-shadow: 2px 2px 0 #18181B;
+    }
+    .keytest-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .keytest-title {
+      font-size: 13px;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .keytest-badge {
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1.5px solid #18181B;
+      background: #FACC15;
+      font-size: 11px;
+      font-weight: 900;
+    }
+    .keytest-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .keytest-actions .btn {
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 800;
+      box-shadow: 2px 2px 0 #18181B;
+    }
+    .keytest-actions .btn.is-warn {
+      background: #FEF3C7;
+      color: #B91C1C;
+    }
+    .keytest-actions .btn.is-chase {
+      background: #DBEAFE;
+      color: #1D4ED8;
+    }
+    .keytest-readout {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #FFFFFF;
+      border: 1.5px solid #18181B;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .keytest-hint {
+      font-size: 11px;
+      color: #52525B;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -486,6 +555,33 @@
       <div class="stage-box">
         <canvas id="map-canvas"></canvas>
       </div>
+      <div class="keytest-bar" id="keytest-bar">
+        <div class="keytest-head">
+          <div class="keytest-title">
+            <span class="keytest-badge">KEY SYNC TEST</span>
+            <span>按键动作实测</span>
+          </div>
+          <div class="btn-group" id="keytest-mode-group">
+            <button type="button" class="btn is-active" data-mode="manual">手动按键实测</button>
+            <button type="button" class="btn" data-mode="auto">自动巡航演示</button>
+          </div>
+          <div class="btn-group" id="keytest-role-group">
+            <button type="button" class="btn is-active" data-role="thief">控制小偷</button>
+            <button type="button" class="btn" data-role="police">控制警察</button>
+            <button type="button" class="btn" data-role="both">双人交替</button>
+          </div>
+        </div>
+        <div class="keytest-actions">
+          <button type="button" class="btn is-accent" id="btn-test-hit">敲对一键 (A-Z)</button>
+          <button type="button" class="btn is-warn" id="btn-test-panic">小偷按错手慌 (0.25-0.5s)</button>
+          <button type="button" class="btn is-chase" id="btn-test-chase">贴身追击 (&lt;6m)</button>
+          <button type="button" class="btn" id="btn-test-reset">重置跑道</button>
+        </div>
+        <div class="keytest-readout">
+          <span id="keytest-status">模式: 手动实测 | 控制: 小偷 | 警 2.0m / 匪 12.0m | 间距 10.0m | 击键 0 | 手慌锁 0.00s</span>
+          <span class="keytest-hint">键盘快捷键: A-Z 敲对推进 | Space / Backspace 小偷按错手慌</span>
+        </div>
+      </div>
     </section>
 
     <!-- 面板 2：3D 抽卡与概率调试 -->
@@ -519,9 +615,10 @@
         </div>
         <div class="draft-bottom">
           <div class="mini-kb" id="mini-kb"></div>
-          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+          <div style="display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-width:0;">
             <span id="status-text" style="font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">准备就绪</span>
             <button type="button" class="btn" id="btn-showcase">演示四档光效</button>
+            <button type="button" class="btn" id="btn-ssr-burst">SSR 爆裂测试</button>
             <button type="button" class="btn is-accent" id="btn-roll">按概率重抽</button>
           </div>
         </div>
@@ -536,9 +633,9 @@
   </div>
 
   <script type="module">
-    import { createTrackRenderer } from './art/track_renderer.js';
+    import { createTrackRenderer } from './art/track_renderer.js?v=6';
     import { cardSvgIcon } from './art/props.js';
-    import { createCardVfxEngine } from './art/card_vfx.js';
+    import { createCardVfxEngine } from './art/card_vfx.js?v=2';
     import { computeEffectiveRates, rollDraft } from './logic/draft_roller.js';
 
     const KB_ROWS = [
@@ -554,11 +651,11 @@
     }
 
     const [rulesCfg, cardsCfg, dropRatesCfg, mapCfg, themeCfg] = await Promise.all([
-      loadJson('./config/rules.json'),
-      loadJson('./config/cards.json'),
+      loadJson('./config/rules.json?v=3'),
+      loadJson('./config/cards.json?v=2'),
       loadJson('./config/drop_rates.json'),
-      loadJson('./config/map_houde.json'),
-      loadJson('./config/theme.json')
+      loadJson('./config/map_houde.json?v=2'),
+      loadJson('./config/theme.json?v=3')
     ]);
 
     const cardById = Object.fromEntries(cardsCfg.cards.map((c) => [c.id, c]));
@@ -574,11 +671,168 @@
     };
 
     // --------------------------------------------------------------
-    // 1. 2.5D 地图预览初始化
+    // 1. 2.5D 地图预览与按键动作实测初始化
     // --------------------------------------------------------------
     const mapCanvas = document.getElementById('map-canvas');
     const trackRenderer = createTrackRenderer({ canvas: mapCanvas, mapConfig: mapCfg, themeConfig: themeCfg });
     const mapState = { viewMode: 'mobile', fxMode: 'normal' };
+    const TEST_KEYS = 'ASDFGHJKLQWERTYUIOPZXCVBNM'.split('');
+    const trackMeters = Number(rulesCfg.match?.track_length_meters || 80);
+
+    function metersToS(meters) {
+      const finS = trackRenderer.getMapAdapter().finishS || 0.94;
+      const ratio = Math.max(0, Math.min(1, meters / Math.max(10, trackMeters)));
+      return 0.08 + ratio * Math.max(0.1, finS - 0.08);
+    }
+
+    const keyTest = {
+      manualMode: true,
+      controlRole: 'thief',
+      alternateNext: 'thief',
+      policeMeters: 2.0,
+      thiefMeters: 12.0,
+      policeS: metersToS(2.0),
+      thiefS: metersToS(12.0),
+      policeKey: 'F',
+      thiefKey: 'J',
+      policeHitSeq: 0,
+      thiefHitSeq: 0,
+      totalHits: 0,
+      keyPoolIdx: 0,
+      thiefPanicStreak: 0,
+      thiefLastMissAt: 0,
+      thiefLockUntil: 0
+    };
+
+    const keytestStatusEl = document.getElementById('keytest-status');
+
+    function resetManualTrack() {
+      keyTest.policeMeters = 2.0;
+      keyTest.thiefMeters = 12.0;
+      keyTest.policeS = metersToS(2.0);
+      keyTest.thiefS = metersToS(12.0);
+      keyTest.policeKey = 'F';
+      keyTest.thiefKey = 'J';
+      keyTest.thiefPanicStreak = 0;
+      keyTest.thiefLastMissAt = 0;
+      keyTest.thiefLockUntil = 0;
+      keyTest.alternateNext = 'thief';
+    }
+
+    function updateKeyTestReadout(now) {
+      const roleLabels = { thief: '小偷', police: '警察', both: '双人交替' };
+      const modeLabel = keyTest.manualMode ? '手动实测' : '自动巡航';
+      const gap = Math.max(0, keyTest.thiefMeters - keyTest.policeMeters);
+      const lockRem = Math.max(0, (keyTest.thiefLockUntil - now) / 1000);
+      const lockText = lockRem > 0
+        ? `手慌锁 ${lockRem.toFixed(2)}s (x${keyTest.thiefPanicStreak})`
+        : '手慌锁 0.00s';
+      keytestStatusEl.textContent =
+        `模式: ${modeLabel} | 控制: ${roleLabels[keyTest.controlRole]} | 警 ${keyTest.policeMeters.toFixed(1)}m / 匪 ${keyTest.thiefMeters.toFixed(1)}m | 间距 ${gap.toFixed(1)}m${gap < 6 ? ' (<6m贴身)' : ''} | 击键 ${keyTest.totalHits} | ${lockText}`;
+    }
+
+    function triggerManualHit(forcedLetter = null) {
+      if (!keyTest.manualMode) return;
+      const now = performance.now();
+      let targetRole = keyTest.controlRole;
+      if (targetRole === 'both') {
+        targetRole = keyTest.alternateNext;
+        keyTest.alternateNext = targetRole === 'thief' ? 'police' : 'thief';
+      }
+
+      if (targetRole === 'thief' && now < keyTest.thiefLockUntil) {
+        updateKeyTestReadout(now);
+        return;
+      }
+
+      const letter = forcedLetter || TEST_KEYS[keyTest.keyPoolIdx % TEST_KEYS.length];
+      keyTest.keyPoolIdx += 1;
+      keyTest.totalHits += 1;
+
+      if (targetRole === 'police') {
+        keyTest.policeMeters += 1.15;
+        keyTest.policeKey = letter;
+        keyTest.policeHitSeq += 1;
+      } else {
+        keyTest.thiefMeters += 1.15;
+        keyTest.thiefKey = letter;
+        keyTest.thiefHitSeq += 1;
+        keyTest.thiefPanicStreak = 0;
+        keyTest.thiefLastMissAt = 0;
+      }
+
+      if (keyTest.policeMeters > trackMeters || keyTest.thiefMeters > trackMeters) {
+        resetManualTrack();
+      }
+      updateKeyTestReadout(now);
+    }
+
+    function triggerThiefPanic() {
+      if (!keyTest.manualMode) return;
+      const now = performance.now();
+      const thiefCfg = rulesCfg.miss_penalty?.thief || {
+        base_sec: 0.25,
+        step_sec: 0.085,
+        max_sec: 0.50,
+        decay_sec: 3.0
+      };
+      const baseSec = Number(thiefCfg.base_sec ?? 0.25);
+      const stepSec = Number(thiefCfg.step_sec ?? 0.085);
+      const maxSec = Number(thiefCfg.max_sec ?? 0.50);
+      const decaySec = Number(thiefCfg.decay_sec ?? 3.0);
+
+      if (keyTest.thiefLastMissAt > 0 && (now - keyTest.thiefLastMissAt) > decaySec * 1000) {
+        keyTest.thiefPanicStreak = 0;
+      }
+      keyTest.thiefPanicStreak += 1;
+      keyTest.thiefLastMissAt = now;
+      const lockSec = Math.min(maxSec, baseSec + (keyTest.thiefPanicStreak - 1) * stepSec);
+      keyTest.thiefLockUntil = now + lockSec * 1000;
+      updateKeyTestReadout(now);
+    }
+
+    document.querySelectorAll('#keytest-mode-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        keyTest.manualMode = btn.dataset.mode === 'manual';
+        document.querySelectorAll('#keytest-mode-group .btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        updateKeyTestReadout(performance.now());
+      });
+    });
+
+    document.querySelectorAll('#keytest-role-group .btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        keyTest.controlRole = btn.dataset.role;
+        document.querySelectorAll('#keytest-role-group .btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        updateKeyTestReadout(performance.now());
+      });
+    });
+
+    document.getElementById('btn-test-hit').addEventListener('click', () => triggerManualHit());
+    document.getElementById('btn-test-panic').addEventListener('click', () => triggerThiefPanic());
+    document.getElementById('btn-test-chase').addEventListener('click', () => {
+      keyTest.manualMode = true;
+      document.querySelectorAll('#keytest-mode-group .btn').forEach((b) => b.classList.toggle('is-active', b.dataset.mode === 'manual'));
+      keyTest.policeMeters = Math.max(0, keyTest.thiefMeters - 3.5);
+      keyTest.policeS = metersToS(keyTest.policeMeters);
+      updateKeyTestReadout(performance.now());
+    });
+    document.getElementById('btn-test-reset').addEventListener('click', () => {
+      resetManualTrack();
+      updateKeyTestReadout(performance.now());
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (!panels.map.classList.contains('is-visible') || !keyTest.manualMode) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (/^[a-zA-Z]$/.test(e.key)) {
+        triggerManualHit(e.key.toUpperCase());
+      } else if (e.key === 'Backspace' || e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        triggerThiefPanic();
+      }
+    });
 
     document.querySelectorAll('#map-view-group .btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -593,6 +847,7 @@
       });
     });
     trackRenderer.resize(360);
+    updateKeyTestReadout(performance.now());
 
     // --------------------------------------------------------------
     // 2. 3D 抽卡与概率调试初始化
@@ -750,8 +1005,8 @@
       const ownedLevels = getOwnedLevelsMap();
       if (Array.isArray(forcedCards)) {
         dealtCards = forcedCards;
-        bannerEl.textContent = '四档光效对比展示';
-        bannerEl.style.background = '#BAE6FD';
+        bannerEl.textContent = `光效测试 [${forcedCards.map((c) => c.tier).join(' + ')}]`;
+        bannerEl.style.background = forcedCards.some((c) => c.tier === 'SSR') ? '#FDE68A' : '#BAE6FD';
       } else {
         const result = rollDraft({
           cardsConfig: cardsCfg,
@@ -905,13 +1160,23 @@
       });
     });
 
+    const SHOWCASE_TRIOS = [
+      ['zone_left', 'auto_complete', 'ai_instant_word'],
+      ['forgive_vowel', 'key_swap', 'shared_fever'],
+      ['ai_instant_word', 'blackout_caps', 'shared_fever']
+    ];
+
     document.getElementById('btn-roll').addEventListener('click', () => rollAndDeal());
     document.getElementById('btn-showcase').addEventListener('click', () => {
-      showcaseToggle = (showcaseToggle + 1) % 2;
-      const trio = showcaseToggle === 1
-        ? [cardById.forgive_vowel, cardById.key_swap, cardById.shared_fever]
-        : [cardById.zone_left, cardById.auto_complete, cardById.ai_instant_word];
-      rollAndDeal(trio.filter(Boolean));
+      const ids = SHOWCASE_TRIOS[showcaseToggle % SHOWCASE_TRIOS.length];
+      showcaseToggle = (showcaseToggle + 1) % SHOWCASE_TRIOS.length;
+      rollAndDeal(ids.map((id) => cardById[id]).filter(Boolean));
+    });
+    document.getElementById('btn-ssr-burst').addEventListener('click', () => {
+      const trio = ['ai_instant_word', 'blackout_caps', 'shared_fever']
+        .map((id) => cardById[id])
+        .filter(Boolean);
+      rollAndDeal(trio);
     });
 
     // --------------------------------------------------------------
@@ -978,7 +1243,46 @@
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       if (panels.map.classList.contains('is-visible')) {
-        trackRenderer.render(mapState, (now - startTs) / 1000, dt);
+        if (keyTest.manualMode && mapState.viewMode === 'mobile') {
+          const lerpAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 12);
+          const targetPS = metersToS(keyTest.policeMeters);
+          const targetTS = metersToS(keyTest.thiefMeters);
+          keyTest.policeS += (targetPS - keyTest.policeS) * lerpAlpha;
+          keyTest.thiefS += (targetTS - keyTest.thiefS) * lerpAlpha;
+
+          const thiefLocked = now < keyTest.thiefLockUntil;
+          const finS = trackRenderer.getMapAdapter().finishS || 0.94;
+          const focusRole = keyTest.controlRole === 'police' ? 'police' : (keyTest.controlRole === 'thief' ? 'thief' : 'police');
+
+          trackRenderer.render({
+            viewMode: 'mobile',
+            fxMode: mapState.fxMode,
+            match: {
+              policeS: keyTest.policeS,
+              thiefS: keyTest.thiefS,
+              focusRole,
+              remainSec: 60,
+              finishMeters: Math.max(0, trackMeters - keyTest.thiefMeters),
+              policeKey: keyTest.policeKey,
+              thiefKey: keyTest.thiefKey,
+              policeHitSeq: keyTest.policeHitSeq,
+              thiefHitSeq: keyTest.thiefHitSeq,
+              thiefSlipping: mapState.fxMode === 'banana',
+              thiefStumble: thiefLocked,
+              thiefPanic: thiefLocked ? keyTest.thiefPanicStreak : 0,
+              policeStumble: false,
+              bananaS: mapState.fxMode === 'banana' ? Math.min(finS, keyTest.thiefS + 0.012) : null,
+              fxMode: mapState.fxMode,
+              showHud: true
+            }
+          }, (now - startTs) / 1000, dt);
+
+          if (thiefLocked || (now - keyTest.thiefLockUntil) < 120) {
+            updateKeyTestReadout(now);
+          }
+        } else {
+          trackRenderer.render(mapState, (now - startTs) / 1000, dt);
+        }
       }
       if (panels.draft.classList.contains('is-visible')) {
         vfx.stepParticles(dt);

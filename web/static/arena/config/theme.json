@@ -27,7 +27,16 @@
     "treeDark": "#16A34A",
     "trunk": "#92400E",
     "purple": "#A855F7",
-    "red": "#EF4444"
+    "red": "#EF4444",
+    "plazaStone": "#E5DEC9",
+    "plazaEdge": "#C7BEA6",
+    "sakuraLight": "#FBCFE8",
+    "sakuraDark": "#F472B6",
+    "ginkgoLight": "#FDE047",
+    "ginkgoDark": "#EAB308",
+    "lampGlow": "#FEF08A",
+    "woodBench": "#D97706",
+    "lotusPink": "#F472B6"
   },
   "card_tiers": {
     "A": {
@@ -40,6 +49,15 @@
       "beamColors": ["#FFFFFF", "#CBD5E1", "#94A3B8"],
       "slamMaxR": 44,
       "slamSparks": 8,
+      "shake": {
+        "launchPx": 1.5,
+        "slamPx": 3.5,
+        "slamRotDeg": 0.25,
+        "slamMs": 140,
+        "pickPx": 3.0,
+        "pickRotDeg": 0.2,
+        "pickMs": 120
+      },
       "pickRays": {
         "rayCount": 4,
         "pillarWidth": 52,
@@ -62,6 +80,15 @@
       "beamColors": ["#38BDF8", "#60A5FA", "#E0F2FE"],
       "slamMaxR": 48,
       "slamSparks": 12,
+      "shake": {
+        "launchPx": 2.5,
+        "slamPx": 7.0,
+        "slamRotDeg": 0.65,
+        "slamMs": 200,
+        "pickPx": 6.0,
+        "pickRotDeg": 0.5,
+        "pickMs": 180
+      },
       "pickRays": {
         "rayCount": 6,
         "pillarWidth": 72,
@@ -84,6 +111,15 @@
       "beamColors": ["#FACC15", "#F59E0B", "#FEF9C3"],
       "slamMaxR": 56,
       "slamSparks": 24,
+      "shake": {
+        "launchPx": 4.0,
+        "slamPx": 12.0,
+        "slamRotDeg": 1.2,
+        "slamMs": 280,
+        "pickPx": 10.5,
+        "pickRotDeg": 1.0,
+        "pickMs": 250
+      },
       "pickRays": {
         "rayCount": 10,
         "pillarWidth": 96,
@@ -106,6 +142,15 @@
       "beamColors": ["#FF5A1F", "#FACC15", "#4ADE80", "#38BDF8", "#A855F7"],
       "slamMaxR": 68,
       "slamSparks": 36,
+      "shake": {
+        "launchPx": 5.5,
+        "slamPx": 18.5,
+        "slamRotDeg": 1.85,
+        "slamMs": 390,
+        "pickPx": 15.0,
+        "pickRotDeg": 1.55,
+        "pickMs": 360
+      },
       "pickRays": {
         "rayCount": 14,
         "pillarWidth": 122,

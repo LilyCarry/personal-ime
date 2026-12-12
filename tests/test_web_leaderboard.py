@@ -136,9 +136,10 @@ def test_static_fallback_and_serving(tmp_path: Path) -> None:
     assert r_present.status_code == 200
     assert r_present.json()["status"] == "pending_frontend"
 
-    # Case 2: web/static exists with index.html, play.html, board.html, and static asset
+    # Case 2: web/static exists with arena.html, index.html, play.html, board.html, and static asset
     static_dir = tmp_path / "static"
     static_dir.mkdir()
+    (static_dir / "arena.html").write_text("<h1>厚德大道 ARENA</h1>", encoding="utf-8")
     (static_dir / "index.html").write_text("<h1>Display</h1>", encoding="utf-8")
     (static_dir / "play.html").write_text("<h1>Play</h1>", encoding="utf-8")
     (static_dir / "board.html").write_text("<h1>Board</h1>", encoding="utf-8")
@@ -149,12 +150,26 @@ def test_static_fallback_and_serving(tmp_path: Path) -> None:
         static_dir=static_dir,
     )
     client_with_static = TestClient(app_with_static)
-    assert client_with_static.get("/").text == "<h1>Play</h1>"
+    assert client_with_static.get("/").text == "<h1>厚德大道 ARENA</h1>"
+    assert client_with_static.get("/arena").text == "<h1>厚德大道 ARENA</h1>"
     assert client_with_static.get("/play").text == "<h1>Play</h1>"
     assert client_with_static.get("/board").text == "<h1>Board</h1>"
     assert client_with_static.get("/present").text == "<h1>Display</h1>"
     assert client_with_static.get("/stage").text == "<h1>Display</h1>"
     assert client_with_static.get("/static/app.js").text == "console.log('ok');"
+
+    # Case 3: default bundled web/static routes
+    app_default = create_app(db_path=tmp_path / "default.db")
+    client_default = TestClient(app_default)
+    r_root = client_default.get("/")
+    assert r_root.status_code == 200
+    assert "厚德大道" in r_root.text and "ARENA" in r_root.text
+    r_play_default = client_default.get("/play")
+    assert r_play_default.status_code == 200
+    assert "Personal-IME" in r_play_default.text
+    for route in ("/board", "/present", "/stage"):
+        resp = client_default.get(route)
+        assert resp.status_code == 200
 
 
 def test_cors_headers_present(tmp_path: Path) -> None:

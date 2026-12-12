@@ -50,9 +50,8 @@
       </form>
 
       <div class="auth-footer-links">
-        <a href="/arena" class="nav-link">返回赛场大厅 (/arena)</a>
+        <a href="/" class="nav-link">返回赛场大厅 (/)</a>
         <a href="/present" class="nav-link">大屏展示 (/present)</a>
-        <a href="/play" class="nav-link">原版诊断 (/play)</a>
       </div>
     </section>
   </main>
@@ -70,9 +69,8 @@
       </div>
 
       <nav class="topbar-nav" aria-label="外部页面导航">
-        <a class="nav-pill" href="/arena" target="_blank" rel="noopener">赛场大厅 /arena</a>
+        <a class="nav-pill" href="/" target="_blank" rel="noopener">赛场大厅 /</a>
         <a class="nav-pill" href="/present" target="_blank" rel="noopener">大屏展示 /present</a>
-        <a class="nav-pill" href="/play" target="_blank" rel="noopener">原版诊断 /play</a>
       </nav>
 
       <div class="topbar-actions">
@@ -325,7 +323,7 @@
               清 Arena 榜 (全清含机器人)
             </button>
             <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-legacy">
-              清原版 /play 诊断榜
+              清旧版诊断榜 (已弃用)
             </button>
             <button type="button" class="btn btn-danger btn-sm" id="btn-reset-both">
               一键双榜全清
@@ -393,12 +391,12 @@
         </div>
       </article>
 
-      <!-- 原版 /play 诊断榜单 -->
+      <!-- 历史诊断榜单 (已弃用) -->
       <article class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">原版 /play 诊断榜单 (总计 <span id="legacy-lb-total">0</span> 条)</h2>
-            <p class="card-desc">来自 /play 输入法诊断赛道的持久化历史成绩记录。</p>
+            <h2 class="card-title">历史诊断榜单 (已弃用 · 总计 <span id="legacy-lb-total">0</span> 条)</h2>
+            <p class="card-desc">来自历史输入法诊断赛道的持久化成绩记录（当前主入口为 / 与 /arena）。</p>
           </div>
         </div>
         <div class="table-wrap">

@@ -417,9 +417,10 @@ def create_app(
         return FileResponse(target)
 
     @app.get("/")
-    async def serve_root_play() -> Any:
-        return _serve_static_page("play.html", "/")
+    async def serve_root_arena() -> Any:
+        return _serve_static_page("arena.html", "/")
 
+    # Deprecated legacy single-player typing diagnosis route; kept hidden for backward-compatible API/page fallback.
     @app.get("/play")
     async def serve_play() -> Any:
         return _serve_static_page("play.html", "/play")
@@ -435,10 +436,6 @@ def create_app(
     @app.get("/stage")
     async def serve_stage_alias() -> Any:
         return _serve_static_page("index.html", "/stage")
-
-    @app.get("/arena-kb")
-    async def serve_arena_kb() -> Any:
-        return _serve_static_page("arena_kb.html", "/arena-kb")
 
     @app.get("/arena")
     async def serve_arena_alias() -> Any:

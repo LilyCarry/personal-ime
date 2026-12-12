@@ -169,13 +169,16 @@ def test_arena_routes_serve_expected_pages(tmp_path: Path) -> None:
     app = create_app(db_path=tmp_path / "test.db")
     client = TestClient(app)
 
+    resp_root = client.get("/")
+    assert resp_root.status_code == 200
+    assert "厚德大道 ARENA" in resp_root.text
+
     resp_arena = client.get("/arena")
     assert resp_arena.status_code == 200
     assert "厚德大道 ARENA" in resp_arena.text
 
     resp_kb = client.get("/arena-kb")
-    assert resp_kb.status_code == 200
-    assert "ARCADE CHASE" in resp_kb.text
+    assert resp_kb.status_code == 404
 
     resp_play = client.get("/play")
     assert resp_play.status_code == 200

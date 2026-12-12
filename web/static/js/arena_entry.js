@@ -2943,6 +2943,21 @@ function resolveEndpoints(epCfg) {
           matchingSub.textContent = '请返回大厅挑选其他对手';
         }
         break;
+
+      case 'error':
+        if (msg.message) {
+          showToast(msg.message);
+        }
+        if (msg.code === 'nickname_blocked') {
+          if (typeof msg.nickname === 'string' && msg.nickname) {
+            profile.nickname = msg.nickname;
+            nicknameInput.value = msg.nickname;
+            saveProfile(profile);
+            updateRankBadge();
+          }
+          nicknameInput.focus();
+        }
+        break;
     }
   }
 

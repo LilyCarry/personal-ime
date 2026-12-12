@@ -17,6 +17,8 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from web.server.moderation import TextModerator, sanitize_text
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[1] / "static" / "arena" / "config"
@@ -469,7 +471,12 @@ class ScreenClient:
 class ArenaHub:
     """In-memory matchmaking, 200ms race tick engine, and WS broadcaster."""
 
-    def __init__(self, config_dir: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        config_dir: Path | str | None = None,
+        moderation_dir: Path | str | None = None,
+    ) -> None:
+        self.moderator = TextModerator(moderation_dir=moderation_dir)
         resolved_cfg = Path(config_dir) if config_dir is not None else DEFAULT_CONFIG_DIR
         self.config_dir = resolved_cfg if resolved_cfg.is_dir() else DEFAULT_CONFIG_DIR
         self.rules = _load_json_or_fallback(
@@ -1657,7 +1664,8 @@ class ArenaHub:
 
         if mtype == "join":
             requested_pid = str(msg.get("player_id", "")).strip() or conn_player_id
-            raw_nick = str(msg.get("nickname", "")).strip()[:16]
+            raw_nick_val = msg.get("nickname", "")
+            clean_nick = sanitize_text("" if raw_nick_val is None else str(raw_nick_val), 16)
             role_pref = str(msg.get("role_pref", "auto"))
             if role_pref not in ("auto", "police", "thief"):
                 role_pref = "auto"
@@ -1698,8 +1706,15 @@ class ArenaHub:
                 self.players[requested_pid] = session
                 conn_player_id = requested_pid
 
-            if raw_nick:
-                session.nickname = raw_nick
+            nickname_blocked = False
+            if clean_nick:
+                allowed_nick, _nick_cat = self.moderator.check_text(clean_nick, scope="nickname")
+                if allowed_nick:
+                    session.nickname = clean_nick
+                else:
+                    nickname_blocked = True
+                    if not session.nickname:
+                        session.nickname = f"厚德选手_{session.player_id[-4:]}"
             session.role_pref = role_pref
             session.disconnected_at = None
             if session.active_card is not None and session.active_stock <= 0:
@@ -1738,6 +1753,20 @@ class ArenaHub:
                 ),
                 droppable=False,
             )
+
+            if nickname_blocked:
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "error",
+                            "code": "nickname_blocked",
+                            "message": "昵称包含不适宜内容，请更换后重试",
+                            "nickname": session.nickname,
+                        }
+                    ),
+                    droppable=False,
+                )
 
             if in_room:
                 room = self.rooms[session.room_id]
@@ -2234,11 +2263,20 @@ class ArenaHub:
                         droppable=False,
                     )
                     return conn_player_id
-                clean_text = " ".join(str(msg.get("text", "")).split())[:28]
+                raw_mega = msg.get("text", "")
+                clean_text = sanitize_text("" if raw_mega is None else str(raw_mega), 36)
                 if not clean_text:
                     self._enqueue(
                         session,
                         _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "请输入大喇叭喊话内容"}),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                allowed_mega, _mega_cat = self.moderator.check_text(clean_text, scope="global")
+                if not allowed_mega:
+                    self._enqueue(
+                        session,
+                        _json_dumps({"type": "shop_result", "ok": False, "item_id": item_id, "coins": session.coins, "message": "广播内容包含不适宜词汇，未扣金币"}),
                         droppable=False,
                     )
                     return conn_player_id
@@ -2519,7 +2557,7 @@ class ArenaHub:
         typo = max(0.0, min(0.25, float(typo_rate)))
         clean_persona = persona if persona in ("chill", "balanced", "sweaty", "chaos", "custom") else "balanced"
         preset_names = ["Hydrogen", "林子涵", "陈思远", "王嘉豪", "赵雨桐", "周明轩", "李想", "吴浩然", "张宇", "刘欣怡"]
-        base_name = str(nickname).strip()[:12]
+        base_name = sanitize_text("" if nickname is None else str(nickname), 12)
 
         created: list[dict[str, Any]] = []
         now = time.monotonic()
@@ -2563,7 +2601,7 @@ class ArenaHub:
         if bot is None or sess is None:
             return None
         if "nickname" in updates and updates["nickname"] is not None:
-            clean = str(updates["nickname"]).strip()[:16]
+            clean = sanitize_text("" if updates["nickname"] is None else str(updates["nickname"]), 16)
             if clean:
                 bot.nickname = clean
                 sess.nickname = clean
@@ -2656,12 +2694,12 @@ class ArenaHub:
         sender: str = "系统广播",
         kind: str = "megaphone",
     ) -> dict[str, Any]:
-        clean_text = " ".join(str(text).split())[:60]
+        clean_text = sanitize_text("" if text is None else str(text), 60)
         if not clean_text:
             raise ValueError("Announcement text cannot be empty")
         if kind not in ("megaphone", "bounty", "bounty_claimed"):
             raise ValueError("Invalid announcement kind")
-        clean_sender = " ".join(str(sender or "系统广播").split())[:16] or "系统广播"
+        clean_sender = sanitize_text(str(sender or "系统广播"), 16) or "系统广播"
         self._broadcast_announcement(kind, clean_sender[:16], clean_text)
         return dict(self.announcements[-1])
 
@@ -2743,7 +2781,7 @@ class ArenaHub:
         if sess is None:
             return None
         if "nickname" in updates and updates["nickname"] is not None:
-            clean = str(updates["nickname"]).strip()[:16]
+            clean = sanitize_text("" if updates["nickname"] is None else str(updates["nickname"]), 16)
             if clean:
                 sess.nickname = clean
                 if player_id in self.bots:

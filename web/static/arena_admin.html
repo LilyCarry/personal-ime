@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F6F9" />
   <title>厚德大道 Arena | 运营与实时控制台</title>
-  <link rel="stylesheet" href="/static/css/arena_admin.css?v=2" />
+  <link rel="stylesheet" href="/static/css/arena_admin.css?v=3" />
 </head>
 <body>
   <!-- 全局提示横幅 -->
@@ -282,8 +282,8 @@
             </div>
           </div>
 
-          <div class="table-wrap">
-            <table class="data-table" aria-label="机器人列表">
+          <div class="table-wrap mobile-cards-wrap">
+            <table class="data-table mobile-cards-table" aria-label="机器人列表">
               <thead>
                 <tr>
                   <th>ID / 昵称</th>
@@ -340,8 +340,8 @@
             <p class="card-desc">实时显示警匪双方赛道位置、剩余倒计时及观战 / 整活道具释放次数。</p>
           </div>
         </div>
-        <div class="table-wrap">
-          <table class="data-table" aria-label="进行中对局房间">
+        <div class="table-wrap mobile-cards-wrap">
+          <table class="data-table mobile-cards-table" aria-label="进行中对局房间">
             <thead>
               <tr>
                 <th>房间 ID</th>
@@ -368,8 +368,17 @@
             <p class="card-desc">支持管理员对异常玩家改分、调整胜负连胜场次、清空肉鸽卡槽或踢出榜单。</p>
           </div>
         </div>
-        <div class="table-wrap">
-          <table class="data-table" aria-label="Arena 实时风云榜">
+        <div class="board-search-bar">
+          <input
+            id="board-search-input"
+            type="search"
+            class="text-input board-search-input"
+            placeholder="搜索昵称或 ID 快速定位..."
+            aria-label="搜索玩家昵称或 ID"
+          />
+        </div>
+        <div class="table-wrap mobile-cards-wrap">
+          <table class="data-table mobile-cards-table" aria-label="Arena 实时风云榜">
             <thead>
               <tr>
                 <th>排名</th>
@@ -817,6 +826,9 @@
         </div>
 
         <div class="megaphone-settings-row">
+          <button type="button" class="btn btn-danger btn-quick-mute" id="btn-quick-mute">
+            一键静音大喇叭
+          </button>
           <label class="checkbox-label" for="megaphone-muted-checkbox">
             <input type="checkbox" id="megaphone-muted-checkbox" />
             <span>全服大喇叭禁言 (禁止玩家购买发送)</span>
@@ -893,8 +905,8 @@
           </button>
         </div>
 
-        <div class="table-wrap">
-          <table class="data-table" aria-label="全服广播记录">
+        <div class="table-wrap mobile-cards-wrap">
+          <table class="data-table mobile-cards-table" aria-label="全服广播记录">
             <thead>
               <tr>
                 <th>#ID</th>
@@ -923,114 +935,116 @@
         <button type="button" class="btn btn-ghost btn-sm" id="btn-close-player-modal" aria-label="关闭弹窗">关闭</button>
       </div>
       <form class="modal-form" id="player-edit-form">
-        <input type="hidden" id="edit-player-id" />
-        <div class="form-row-2">
-          <div class="form-field">
-            <label class="field-label" for="edit-player-nickname">昵称</label>
-            <input id="edit-player-nickname" type="text" maxlength="16" class="text-input" required />
-          </div>
-          <div class="form-field">
-            <label class="field-label" for="edit-player-score">积分 (score)</label>
-            <input id="edit-player-score" type="number" min="0" step="1" class="text-input" required />
-          </div>
-        </div>
-        <div class="form-row-2">
-          <div class="form-field">
-            <label class="field-label" for="edit-player-coins">金币 (coins)</label>
-            <input id="edit-player-coins" type="number" min="0" step="1" class="text-input" required />
-          </div>
-          <div class="form-field">
-            <label class="field-label" for="edit-player-bounty">赏金 (bounty_coins)</label>
-            <input id="edit-player-bounty" type="number" min="0" step="1" class="text-input" required />
-          </div>
-        </div>
-        <div class="form-row-3">
-          <div class="form-field">
-            <label class="field-label" for="edit-player-wins">胜场 (wins)</label>
-            <input id="edit-player-wins" type="number" min="0" step="1" class="text-input" required />
-          </div>
-          <div class="form-field">
-            <label class="field-label" for="edit-player-losses">负场 (losses)</label>
-            <input id="edit-player-losses" type="number" min="0" step="1" class="text-input" required />
-          </div>
-          <div class="form-field">
-            <label class="field-label" for="edit-player-streak">连胜 (win_streak)</label>
-            <input id="edit-player-streak" type="number" min="0" step="1" class="text-input" required />
-          </div>
-        </div>
-
-        <div class="divider"></div>
-
-        <div class="form-field">
-          <label class="field-label">4 个被动卡槽</label>
-          <div class="passive-slots-grid" id="edit-passive-slots-grid">
-            <div class="passive-slot-row">
-              <select class="select-input edit-passive-card" data-slot="0" aria-label="被动卡槽 1 卡牌"></select>
-              <select class="select-input select-compact edit-passive-level" data-slot="0" aria-label="被动卡槽 1 等级">
-                <option value="1">Lv1</option>
-                <option value="2">Lv2</option>
-                <option value="3">Lv3</option>
-              </select>
+        <div class="modal-body">
+          <input type="hidden" id="edit-player-id" />
+          <div class="form-row-2">
+            <div class="form-field">
+              <label class="field-label" for="edit-player-nickname">昵称</label>
+              <input id="edit-player-nickname" type="text" maxlength="16" class="text-input" required />
             </div>
-            <div class="passive-slot-row">
-              <select class="select-input edit-passive-card" data-slot="1" aria-label="被动卡槽 2 卡牌"></select>
-              <select class="select-input select-compact edit-passive-level" data-slot="1" aria-label="被动卡槽 2 等级">
-                <option value="1">Lv1</option>
-                <option value="2">Lv2</option>
-                <option value="3">Lv3</option>
-              </select>
-            </div>
-            <div class="passive-slot-row">
-              <select class="select-input edit-passive-card" data-slot="2" aria-label="被动卡槽 3 卡牌"></select>
-              <select class="select-input select-compact edit-passive-level" data-slot="2" aria-label="被动卡槽 3 等级">
-                <option value="1">Lv1</option>
-                <option value="2">Lv2</option>
-                <option value="3">Lv3</option>
-              </select>
-            </div>
-            <div class="passive-slot-row">
-              <select class="select-input edit-passive-card" data-slot="3" aria-label="被动卡槽 4 卡牌"></select>
-              <select class="select-input select-compact edit-passive-level" data-slot="3" aria-label="被动卡槽 4 等级">
-                <option value="1">Lv1</option>
-                <option value="2">Lv2</option>
-                <option value="3">Lv3</option>
-              </select>
+            <div class="form-field">
+              <label class="field-label" for="edit-player-score">积分 (score)</label>
+              <input id="edit-player-score" type="number" min="0" step="1" class="text-input" required />
             </div>
           </div>
-        </div>
-
-        <div class="form-field">
-          <label class="field-label">主动卡槽与库存 (0-5)</label>
-          <div class="active-slot-row">
-            <select id="edit-player-active-card" class="select-input" aria-label="主动卡槽卡牌"></select>
-            <input
-              id="edit-player-active-stock"
-              type="number"
-              min="0"
-              max="5"
-              step="1"
-              value="0"
-              class="text-input text-input-compact"
-              aria-label="主动卡库存"
-            />
+          <div class="form-row-2">
+            <div class="form-field">
+              <label class="field-label" for="edit-player-coins">金币 (coins)</label>
+              <input id="edit-player-coins" type="number" min="0" step="1" class="text-input" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="edit-player-bounty">赏金 (bounty_coins)</label>
+              <input id="edit-player-bounty" type="number" min="0" step="1" class="text-input" required />
+            </div>
           </div>
-        </div>
+          <div class="form-row-3">
+            <div class="form-field">
+              <label class="field-label" for="edit-player-wins">胜场 (wins)</label>
+              <input id="edit-player-wins" type="number" min="0" step="1" class="text-input" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="edit-player-losses">负场 (losses)</label>
+              <input id="edit-player-losses" type="number" min="0" step="1" class="text-input" required />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="edit-player-streak">连胜 (win_streak)</label>
+              <input id="edit-player-streak" type="number" min="0" step="1" class="text-input" required />
+            </div>
+          </div>
 
-        <div class="form-field">
-          <label class="field-label">下局加成 (next_match_buffs)</label>
-          <div class="buffs-check-row">
-            <label class="checkbox-label">
-              <input type="checkbox" name="edit-next-buff" value="start_rocket" />
-              <span>起跑火箭 (start_rocket)</span>
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" name="edit-next-buff" value="full_charge" />
-              <span>开局满充能 (full_charge)</span>
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" name="edit-next-buff" value="first_shield" />
-              <span>首击免疫盾 (first_shield)</span>
-            </label>
+          <div class="divider"></div>
+
+          <div class="form-field">
+            <label class="field-label">4 个被动卡槽</label>
+            <div class="passive-slots-grid" id="edit-passive-slots-grid">
+              <div class="passive-slot-row">
+                <select class="select-input edit-passive-card" data-slot="0" aria-label="被动卡槽 1 卡牌"></select>
+                <select class="select-input select-compact edit-passive-level" data-slot="0" aria-label="被动卡槽 1 等级">
+                  <option value="1">Lv1</option>
+                  <option value="2">Lv2</option>
+                  <option value="3">Lv3</option>
+                </select>
+              </div>
+              <div class="passive-slot-row">
+                <select class="select-input edit-passive-card" data-slot="1" aria-label="被动卡槽 2 卡牌"></select>
+                <select class="select-input select-compact edit-passive-level" data-slot="1" aria-label="被动卡槽 2 等级">
+                  <option value="1">Lv1</option>
+                  <option value="2">Lv2</option>
+                  <option value="3">Lv3</option>
+                </select>
+              </div>
+              <div class="passive-slot-row">
+                <select class="select-input edit-passive-card" data-slot="2" aria-label="被动卡槽 3 卡牌"></select>
+                <select class="select-input select-compact edit-passive-level" data-slot="2" aria-label="被动卡槽 3 等级">
+                  <option value="1">Lv1</option>
+                  <option value="2">Lv2</option>
+                  <option value="3">Lv3</option>
+                </select>
+              </div>
+              <div class="passive-slot-row">
+                <select class="select-input edit-passive-card" data-slot="3" aria-label="被动卡槽 4 卡牌"></select>
+                <select class="select-input select-compact edit-passive-level" data-slot="3" aria-label="被动卡槽 4 等级">
+                  <option value="1">Lv1</option>
+                  <option value="2">Lv2</option>
+                  <option value="3">Lv3</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label">主动卡槽与库存 (0-5)</label>
+            <div class="active-slot-row">
+              <select id="edit-player-active-card" class="select-input" aria-label="主动卡槽卡牌"></select>
+              <input
+                id="edit-player-active-stock"
+                type="number"
+                min="0"
+                max="5"
+                step="1"
+                value="0"
+                class="text-input text-input-compact"
+                aria-label="主动卡库存"
+              />
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label">下局加成 (next_match_buffs)</label>
+            <div class="buffs-check-row">
+              <label class="checkbox-label">
+                <input type="checkbox" name="edit-next-buff" value="start_rocket" />
+                <span>起跑火箭 (start_rocket)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" name="edit-next-buff" value="full_charge" />
+                <span>开局满充能 (full_charge)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" name="edit-next-buff" value="first_shield" />
+                <span>首击免疫盾 (first_shield)</span>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -1042,6 +1056,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_admin.js?v=3"></script>
+  <script type="module" src="/static/js/arena_admin.js?v=4"></script>
 </body>
 </html>

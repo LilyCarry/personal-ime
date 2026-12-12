@@ -62,6 +62,7 @@ const state = {
   announcements: [],
   megaphoneSettings: { muted: false, cooldown_sec: 3.0 },
   megaphoneSettingsSynced: false,
+  boardSearchQuery: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -334,26 +335,26 @@ function renderBotsTable() {
 
       return `
         <tr data-bot-id="${id}">
-          <td>
+          <td data-label="ID / 昵称">
             <div class="cell-stack">
               <span class="cell-main">${nick}</span>
               <span class="mono-id">${id} · ${escapeHtml(bot.persona || "balanced")}</span>
             </div>
           </td>
-          <td>
+          <td data-label="状态">
             <div class="cell-stack">
               ${statusLabel(bot.status)}
               ${bot.room_id ? `<span class="mono-id">${escapeHtml(bot.room_id)}</span>` : ""}
             </div>
           </td>
-          <td>
+          <td data-label="阵营">
             <select class="select-input select-compact" data-action="bot-role" data-id="${id}" aria-label="机器人阵营 ${nick}">
               <option value="auto" ${role === "auto" ? "selected" : ""}>自动</option>
               <option value="police" ${role === "police" ? "selected" : ""}>警察</option>
               <option value="thief" ${role === "thief" ? "selected" : ""}>小偷</option>
             </select>
           </td>
-          <td>
+          <td data-label="速度 / 失误">
             <div class="inline-controls">
               <button type="button" class="btn btn-secondary btn-xs" data-action="bot-cps-step" data-id="${id}" data-delta="-0.5" aria-label="减速 0.5">-0.5</button>
               <input
@@ -371,13 +372,13 @@ function renderBotsTable() {
               <span class="cell-sub">失误 ${typoPct}%</span>
             </div>
           </td>
-          <td>
+          <td data-label="积分 / 战绩">
             <div class="cell-stack">
               <span class="cell-main">${Number(bot.score ?? 100)} 分</span>
               <span class="cell-sub">${bot.wins ?? 0}胜 ${bot.losses ?? 0}负 · ${bot.win_streak ?? 0}连胜</span>
             </div>
           </td>
-          <td>
+          <td data-label="开关控制">
             <div class="inline-controls">
               <button
                 type="button"
@@ -395,7 +396,7 @@ function renderBotsTable() {
               >${autoQueue ? "自动排队:开" : "自动排队:关"}</button>
             </div>
           </td>
-          <td>
+          <td class="actions-cell" data-label="操作">
             <button type="button" class="btn btn-danger-outline btn-xs" data-action="bot-delete" data-id="${id}">删除</button>
           </td>
         </tr>
@@ -494,14 +495,14 @@ function renderRoomsTable() {
 
       return `
         <tr>
-          <td><span class="mono-id">${escapeHtml(room.room_id)}</span></td>
-          <td>
+          <td data-label="房间 ID"><span class="mono-id">${escapeHtml(room.room_id)}</span></td>
+          <td data-label="警察 vs 小偷">
             <div class="cell-stack">
               <span><strong>警察:</strong> ${escapeHtml(room.police)}</span>
               <span><strong>小偷:</strong> ${escapeHtml(room.thief)}</span>
             </div>
           </td>
-          <td>
+          <td data-label="赛道进度 (米)">
             <div class="track-progress">
               <div class="track-bar-row">
                 <span class="track-role-tag is-police">警</span>
@@ -516,8 +517,8 @@ function renderRoomsTable() {
               <span class="cell-sub">实时间距: ${gap} m / 赛道 ${trackLen} m</span>
             </div>
           </td>
-          <td><strong>${Number(room.remain_sec ?? 0).toFixed(1)}s</strong></td>
-          <td>观战 ${room.spectators ?? 0} 人 · 道具 ${room.chaos_count ?? 0} 次</td>
+          <td data-label="剩余时间"><strong>${Number(room.remain_sec ?? 0).toFixed(1)}s</strong></td>
+          <td data-label="观战 / 道具次数">观战 ${room.spectators ?? 0} 人 · 道具 ${room.chaos_count ?? 0} 次</td>
         </tr>
       `;
     })
@@ -534,7 +535,21 @@ function renderArenaLeaderboard() {
     return;
   }
 
-  tbody.innerHTML = rows
+  const query = (state.boardSearchQuery || $("board-search-input")?.value || "").trim().toLowerCase();
+  const filteredRows = query
+    ? rows.filter((player) => {
+        const nick = String(player.nickname || "").toLowerCase();
+        const pid = String(player.player_id || "").toLowerCase();
+        return nick.includes(query) || pid.includes(query);
+      })
+    : rows;
+
+  if (!filteredRows.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">未找到匹配的玩家。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filteredRows
     .map((player) => {
       const pid = escapeHtml(player.player_id);
       const nick = escapeHtml(player.nickname);
@@ -562,31 +577,32 @@ function renderArenaLeaderboard() {
 
       return `
         <tr>
-          <td><strong>#${player.rank}</strong></td>
-          <td>
+          <td data-label="排名"><strong>#${player.rank}</strong></td>
+          <td data-label="昵称">
             <div class="inline-controls">
               <span class="cell-main">${nick}</span>
               ${player.is_bot ? '<span class="badge badge-ai">[AI]</span>' : '<span class="badge badge-human">真人</span>'}
             </div>
             <div class="mono-id">${pid}</div>
           </td>
-          <td><strong>${player.score ?? 0}</strong></td>
-          <td>
+          <td data-label="积分"><strong>${player.score ?? 0}</strong></td>
+          <td data-label="金币 / 赏金">
             <div class="cell-stack">
               <span class="cell-main">${coinsVal} 金</span>
               ${bountyVal > 0 ? `<span class="badge badge-bounty">赏金 ${bountyVal}</span>` : '<span class="cell-sub">赏金 0</span>'}
             </div>
           </td>
-          <td>${player.wins ?? 0}胜 / ${player.losses ?? 0}负 · ${player.win_streak ?? 0}连胜</td>
-          <td>
+          <td data-label="胜 / 负 / 连胜">${player.wins ?? 0}胜 / ${player.losses ?? 0}负 · ${player.win_streak ?? 0}连胜</td>
+          <td data-label="当前状态">
             <div class="cell-stack">
               ${statusLabel(player.status)}
               ${player.room_id ? `<span class="mono-id">${escapeHtml(player.room_id)}</span>` : ""}
             </div>
           </td>
-          <td>${deckHtml}</td>
-          <td>
+          <td data-label="卡槽摘要">${deckHtml}</td>
+          <td class="actions-cell" data-label="管理操作">
             <div class="inline-controls">
+              <button type="button" class="btn btn-secondary btn-xs" data-action="quick-rename" data-id="${pid}">合规改名</button>
               <button type="button" class="btn btn-secondary btn-xs" data-action="player-edit" data-id="${pid}">编辑数据/卡槽</button>
               <button type="button" class="btn btn-secondary btn-xs" data-action="player-reset-deck" data-id="${pid}">清空卡槽</button>
               <button type="button" class="btn btn-danger-outline btn-xs" data-action="player-delete" data-id="${pid}">移除</button>
@@ -737,6 +753,14 @@ function renderAnnouncementsPanel(syncInputs = false) {
     badge.className = `badge ${muted ? "badge-status-offline" : "badge-status-playing"}`;
   }
 
+  const quickMuteBtn = $("btn-quick-mute");
+  if (quickMuteBtn) {
+    quickMuteBtn.textContent = muted ? "恢复玩家大喇叭" : "一键静音大喇叭";
+    quickMuteBtn.className = muted
+      ? "btn btn-primary btn-quick-mute is-active"
+      : "btn btn-danger btn-quick-mute";
+  }
+
   if (!state.megaphoneSettingsSynced || syncInputs) {
     state.megaphoneSettingsSynced = true;
     const mutedCb = $("megaphone-muted-checkbox");
@@ -766,11 +790,11 @@ function renderAnnouncementsPanel(syncInputs = false) {
       const kindMeta = ANNOUNCEMENT_KIND_META[item.kind] || [item.kind || "广播", "badge-status-idle"];
       return `
         <tr>
-          <td><span class="mono-id">#${id}</span></td>
-          <td><span class="badge ${kindMeta[1]}">${escapeHtml(kindMeta[0])}</span></td>
-          <td><strong>${escapeHtml(item.sender || "系统广播")}</strong></td>
-          <td>${escapeHtml(item.text || "")}</td>
-          <td>
+          <td data-label="ID"><span class="mono-id">#${id}</span></td>
+          <td data-label="类型"><span class="badge ${kindMeta[1]}">${escapeHtml(kindMeta[0])}</span></td>
+          <td data-label="发送者"><strong>${escapeHtml(item.sender || "系统广播")}</strong></td>
+          <td data-label="广播内容">${escapeHtml(item.text || "")}</td>
+          <td class="actions-cell" data-label="操作">
             <button type="button" class="btn btn-danger-outline btn-xs" data-action="ann-delete" data-id="${id}">
               撤回删除
             </button>
@@ -779,6 +803,25 @@ function renderAnnouncementsPanel(syncInputs = false) {
       `;
     })
     .join("");
+}
+
+async function saveMegaphoneSettings(muted, cooldownSec, okMsg = "大喇叭设置已保存") {
+  const clampedCooldown = Math.max(0, Math.min(60, Number(cooldownSec ?? 0)));
+  try {
+    const res = await apiFetch("/api/arena/admin/announcements/settings", {
+      method: "PUT",
+      body: { muted: Boolean(muted), cooldown_sec: clampedCooldown },
+    });
+    state.megaphoneSettings = {
+      muted: Boolean(res?.muted),
+      cooldown_sec: Number(res?.cooldown_sec ?? clampedCooldown),
+    };
+    renderAnnouncementsPanel(true);
+    showToast(okMsg, "success");
+  } catch (err) {
+    renderAnnouncementsPanel(true);
+    showToast(err.message || "保存大喇叭设置失败", "error");
+  }
 }
 
 /* ==================== Tab 3: 概率与规则配置 ==================== */
@@ -1410,6 +1453,11 @@ function bindEvents() {
     );
   });
 
+  $("board-search-input").addEventListener("input", (event) => {
+    state.boardSearchQuery = event.target.value;
+    renderArenaLeaderboard();
+  });
+
   $("arena-lb-tbody").addEventListener("click", async (event) => {
     const btn = event.target.closest("button[data-action]");
     if (!btn) return;
@@ -1417,7 +1465,19 @@ function bindEvents() {
     const playerId = btn.dataset.id;
     if (!playerId) return;
 
-    if (action === "player-edit") {
+    if (action === "quick-rename") {
+      const nextNick = "厚德选手_" + String(playerId).slice(-4);
+      try {
+        await apiFetch(`/api/arena/admin/players/${encodeURIComponent(playerId)}`, {
+          method: "PATCH",
+          body: { nickname: nextNick },
+        });
+        showToast(`已改名为 ${nextNick}`, "success");
+        await refreshLiveData({ silent: true });
+      } catch (err) {
+        showToast(err.message || "快速改名失败", "error");
+      }
+    } else if (action === "player-edit") {
       openPlayerModal(playerId);
     } else if (action === "player-reset-deck") {
       try {
@@ -1507,23 +1567,30 @@ function bindEvents() {
   });
 
   // Tab 4: 小喇叭管理
-  $("btn-save-megaphone-settings").addEventListener("click", async () => {
+  $("btn-quick-mute").addEventListener("click", () => {
+    const nextMuted = !Boolean(state.megaphoneSettings?.muted);
+    const cooldownVal = $("megaphone-cooldown-input").value || state.megaphoneSettings?.cooldown_sec || 0;
+    saveMegaphoneSettings(
+      nextMuted,
+      cooldownVal,
+      nextMuted ? "已一键静音全服玩家大喇叭" : "已恢复全服玩家大喇叭",
+    );
+  });
+
+  $("megaphone-muted-checkbox").addEventListener("change", (event) => {
+    const nextMuted = Boolean(event.target.checked);
+    const cooldownVal = $("megaphone-cooldown-input").value || state.megaphoneSettings?.cooldown_sec || 0;
+    saveMegaphoneSettings(
+      nextMuted,
+      cooldownVal,
+      nextMuted ? "已静音全服玩家大喇叭" : "已恢复全服玩家大喇叭",
+    );
+  });
+
+  $("btn-save-megaphone-settings").addEventListener("click", () => {
     const muted = $("megaphone-muted-checkbox").checked;
-    const cooldown_sec = Math.max(0, Math.min(60, Number($("megaphone-cooldown-input").value || 0)));
-    try {
-      const res = await apiFetch("/api/arena/admin/announcements/settings", {
-        method: "PUT",
-        body: { muted, cooldown_sec },
-      });
-      state.megaphoneSettings = {
-        muted: Boolean(res?.muted),
-        cooldown_sec: Number(res?.cooldown_sec ?? cooldown_sec),
-      };
-      renderAnnouncementsPanel(true);
-      showToast("大喇叭设置已保存", "success");
-    } catch (err) {
-      showToast(err.message || "保存大喇叭设置失败", "error");
-    }
+    const cooldownVal = $("megaphone-cooldown-input").value || 0;
+    saveMegaphoneSettings(muted, cooldownVal, "大喇叭设置已保存");
   });
 
   $("announcement-send-form").addEventListener("submit", async (event) => {

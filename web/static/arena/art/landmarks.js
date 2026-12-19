@@ -735,21 +735,6 @@ export function drawFinishArchBanner(c, finishPt, roadHalfW, t, pal, label = '�
   c.restore();
 }
 
-export function drawTeachingBuildingAndFinish(c, finishPt, buildingPos, timeSec, palette, bLabel = '核心教学楼', fLabel = '终点 80m') {
-  const pal = palette || {};
-  if (buildingPos) {
-    drawTeachingBuilding(c, { x: buildingPos.x, y: buildingPos.y, scale: 1, label: bLabel }, pal);
-  }
-  if (finishPt) {
-    const halfSpan = 44;
-    const ox = finishPt.nx * halfSpan;
-    const oy = finishPt.ny * halfSpan;
-    drawFinishArchPillar(c, finishPt.x - ox, finishPt.y - oy, pal);
-    drawFinishArchPillar(c, finishPt.x + ox, finishPt.y + oy, pal);
-    drawFinishArchBanner(c, finishPt, 38, timeSec, pal, fLabel);
-  }
-}
-
 export function drawStreetLamp(c, x, y, t, pal) {
   const palette = pal || {};
   const ink = palette.ink || '#18181B';

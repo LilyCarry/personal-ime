@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 from difflib import SequenceMatcher
+import math
 import os
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, WebSocket
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -19,32 +24,38 @@ from pydantic import BaseModel, Field
 from profiler.rules_schema import export_catalog
 from web.server.arena_hub import SHOP_CATALOG, ArenaHub
 from web.server.deepseek_client import analyze_typing_style_async, close_async_client
+from web.server.moderation import sanitize_text
 from web.server.storage import LeaderboardStorage
 
 DEFAULT_STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+MAX_WS_FRAME_BYTES = 4096
+ADMIN_FAIL_MAX = 10
+ADMIN_FAIL_WINDOW_SEC = 60.0
 
 
 class AnalyzeRequest(BaseModel):
     """Request payload for POST /api/analyze."""
 
-    nickname: str = Field(..., min_length=1, max_length=64)
-    target_text: str = Field(..., min_length=1)
-    typed_input: str = Field(...)
-    duration_sec: float = Field(..., gt=0)
-    target_pinyin: str = ""
-    backspaces: int = Field(default=0, ge=0)
-    cpm: float | None = None
-    accuracy: float | None = None
-    score: float | None = None
+    nickname: str = Field(..., min_length=1, max_length=32)
+    target_text: str = Field(..., min_length=1, max_length=256)
+    typed_input: str = Field(..., max_length=256)
+    duration_sec: float = Field(..., gt=0, le=3600, allow_inf_nan=False)
+    target_pinyin: str = Field(default="", max_length=512)
+    backspaces: int = Field(default=0, ge=0, le=10000)
+    cpm: float | None = Field(default=None, ge=0.0, le=2000.0, allow_inf_nan=False)
+    # Keep upper bound clamped in _compute_metrics to preserve legacy tests/test_web_analyze.py behavior (accuracy=120 -> 100)
+    accuracy: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    score: float | None = Field(default=None, ge=0.0, le=10000.0, allow_inf_nan=False)
+    elapsed_sec: float | None = Field(default=None, ge=0.0, le=3600.0, allow_inf_nan=False)
 
 
 def _compute_metrics(payload: AnalyzeRequest) -> tuple[float, float, float]:
     """Compute or clamp cpm, accuracy, and composite score."""
     if payload.cpm is not None:
-        cpm = round(max(0.0, float(payload.cpm)), 1)
+        cpm = round(min(2000.0, max(0.0, float(payload.cpm))), 1)
     else:
         char_count = len(payload.target_text.strip()) or len(payload.typed_input.strip())
-        cpm = round(char_count / (max(float(payload.duration_sec), 0.1) / 60.0), 1)
+        cpm = round(min(2000.0, char_count / (max(float(payload.duration_sec), 0.1) / 60.0)), 1)
 
     if payload.accuracy is not None:
         accuracy = round(min(100.0, max(0.0, float(payload.accuracy))), 1)
@@ -55,9 +66,9 @@ def _compute_metrics(payload: AnalyzeRequest) -> tuple[float, float, float]:
         accuracy = round(min(100.0, max(0.0, ratio * 100.0)), 1)
 
     if payload.score is not None:
-        score = round(max(0.0, float(payload.score)), 1)
+        score = round(min(10000.0, max(0.0, float(payload.score))), 1)
     else:
-        score = round(cpm * (accuracy / 100.0), 1)
+        score = round(min(10000.0, cpm * (accuracy / 100.0)), 1)
     return cpm, accuracy, score
 
 
@@ -69,6 +80,7 @@ def _parse_cors_origins() -> list[str]:
 
 
 def _verify_admin_token(
+    request: Request,
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> None:
     expected_token = os.getenv("ADMIN_TOKEN", "").strip()
@@ -77,16 +89,43 @@ def _verify_admin_token(
             status_code=503,
             detail="ADMIN_TOKEN is not configured on the server.",
         )
+
+    failures: dict[str, deque[float]] = getattr(request.app.state, "admin_failures", None)
+    if failures is None:
+        failures = {}
+        request.app.state.admin_failures = failures
+    client_ip = request.client.host if request.client and request.client.host else "unknown"
+    now = time.monotonic()
+    bucket = failures.get(client_ip)
+    if bucket is not None:
+        while bucket and (now - bucket[0]) >= ADMIN_FAIL_WINDOW_SEC:
+            bucket.popleft()
+        if not bucket:
+            failures.pop(client_ip, None)
+            bucket = None
+        elif len(bucket) >= ADMIN_FAIL_MAX:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many invalid admin attempts",
+            )
+
+    def _record_failure() -> None:
+        b = failures.setdefault(client_ip, deque())
+        b.append(now)
+
     if not x_admin_token:
+        _record_failure()
         raise HTTPException(
             status_code=401,
             detail="Missing X-Admin-Token header.",
         )
     if not secrets.compare_digest(x_admin_token, expected_token):
+        _record_failure()
         raise HTTPException(
             status_code=403,
             detail="Invalid admin token.",
         )
+    failures.pop(client_ip, None)
 
 
 class CreateBotRequest(BaseModel):
@@ -158,6 +197,9 @@ def create_app(
         version="0.2.0",
         description="Realtime typing race leaderboard and static hosting backend.",
         lifespan=_lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -173,6 +215,22 @@ def create_app(
     app.state.storage = storage
     app.state.static_dir = resolved_static
     app.state.arena_hub = arena_hub
+    app.state.admin_failures = {}
+
+    def _sanitize_json_value(val: Any) -> Any:
+        if isinstance(val, float) and not math.isfinite(val):
+            return str(val)
+        if isinstance(val, dict):
+            return {k: _sanitize_json_value(v) for k, v in val.items()}
+        if isinstance(val, list):
+            return [_sanitize_json_value(v) for v in val]
+        if isinstance(val, tuple):
+            return [_sanitize_json_value(v) for v in val]
+        return val
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": _sanitize_json_value(exc.errors())})
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -188,17 +246,17 @@ def create_app(
 
     @app.websocket("/ws/arena")
     async def ws_arena_player(websocket: WebSocket) -> None:
-        await arena_hub.handle_player_ws(websocket)
+        await arena_hub.handle_player_ws(websocket, max_frame_bytes=MAX_WS_FRAME_BYTES)
 
     @app.websocket("/ws/arena/screen")
     async def ws_arena_screen(websocket: WebSocket) -> None:
-        await arena_hub.handle_screen_ws(websocket)
+        await arena_hub.handle_screen_ws(websocket, max_frame_bytes=MAX_WS_FRAME_BYTES)
 
     @app.get("/api/leaderboard")
     async def get_leaderboard(
         limit: int = Query(default=30, ge=1, le=200),
     ) -> dict[str, Any]:
-        return storage.get_leaderboard(limit=limit, recent_limit=10)
+        return await asyncio.to_thread(storage.get_leaderboard, limit=limit, recent_limit=10)
 
     @app.get("/api/rules/catalog")
     async def get_rules_catalog() -> list[dict[str, Any]]:
@@ -206,6 +264,12 @@ def create_app(
 
     @app.post("/api/analyze")
     async def analyze_race(payload: AnalyzeRequest) -> dict[str, Any]:
+        clean_nick = sanitize_text(payload.nickname, 32)
+        if not clean_nick:
+            raise HTTPException(status_code=422, detail="Nickname cannot be empty.")
+        allowed_nick, _nick_cat = arena_hub.moderator.check_text(clean_nick, scope="nickname")
+        if not allowed_nick:
+            raise HTTPException(status_code=400, detail="Nickname contains disallowed content.")
         cpm, accuracy, score = _compute_metrics(payload)
         analysis = await analyze_typing_style_async(
             target_text=payload.target_text,
@@ -216,8 +280,9 @@ def create_app(
             accuracy=accuracy,
             backspaces=payload.backspaces,
         )
-        record = storage.add_record(
-            nickname=payload.nickname,
+        record = await asyncio.to_thread(
+            storage.add_record,
+            nickname=clean_nick,
             cpm=cpm,
             accuracy=accuracy,
             score=score,
@@ -235,7 +300,7 @@ def create_app(
 
     @app.post("/api/reset", dependencies=[Depends(_verify_admin_token)])
     async def reset_leaderboard() -> dict[str, Any]:
-        deleted = storage.reset()
+        deleted = await asyncio.to_thread(storage.reset)
         return {"ok": True, "deleted": deleted}
 
     @app.get("/api/arena/admin/auth", dependencies=[Depends(_verify_admin_token)])
@@ -245,7 +310,9 @@ def create_app(
     @app.get("/api/arena/admin/overview", dependencies=[Depends(_verify_admin_token)])
     async def admin_overview() -> dict[str, Any]:
         overview = arena_hub.get_admin_overview()
-        overview["legacy_leaderboard"] = storage.get_leaderboard(limit=50, recent_limit=15)
+        overview["legacy_leaderboard"] = await asyncio.to_thread(
+            storage.get_leaderboard, limit=50, recent_limit=15
+        )
         return overview
 
     @app.get("/api/arena/admin/bots", dependencies=[Depends(_verify_admin_token)])
@@ -267,7 +334,10 @@ def create_app(
 
     @app.patch("/api/arena/admin/bots/{bot_id}", dependencies=[Depends(_verify_admin_token)])
     async def admin_update_bot(bot_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        updated = arena_hub.update_bot(bot_id, payload)
+        try:
+            updated = arena_hub.update_bot(bot_id, payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Bot {bot_id} not found.")
         return {"ok": True, "bot": updated}
@@ -319,10 +389,13 @@ def create_app(
 
     @app.put("/api/arena/admin/announcements/settings", dependencies=[Depends(_verify_admin_token)])
     async def admin_update_megaphone_settings(payload: MegaphoneSettingsRequest) -> dict[str, Any]:
-        settings = arena_hub.update_megaphone_settings(
-            muted=payload.muted,
-            cooldown_sec=payload.cooldown_sec,
-        )
+        try:
+            settings = arena_hub.update_megaphone_settings(
+                muted=payload.muted,
+                cooldown_sec=payload.cooldown_sec,
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"ok": True, **settings}
 
     @app.delete("/api/arena/admin/announcements/{announcement_id}", dependencies=[Depends(_verify_admin_token)])
@@ -341,7 +414,7 @@ def create_app(
         if target in ("arena", "all"):
             res["arena"] = arena_hub.reset_arena_leaderboard(keep_bots=keep_bots)
         if target in ("legacy", "all"):
-            res["legacy_deleted"] = storage.reset()
+            res["legacy_deleted"] = await asyncio.to_thread(storage.reset)
         return res
 
     @app.get("/api/arena/admin/config", dependencies=[Depends(_verify_admin_token)])
@@ -380,7 +453,8 @@ def create_app(
 
     @app.post("/api/arena/admin/config/simulate-draft", dependencies=[Depends(_verify_admin_token)])
     async def admin_simulate_draft(payload: SimulateDraftRequest) -> dict[str, Any]:
-        return arena_hub.simulate_draft(
+        return await asyncio.to_thread(
+            arena_hub.simulate_draft,
             pool_name=payload.pool_name,
             iterations=payload.iterations,
             in_bottom_half=payload.in_bottom_half,

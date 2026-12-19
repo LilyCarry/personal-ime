@@ -286,14 +286,47 @@
 
       let apiOrigin = "";
 
+      function parseAllowedApiOrigin(override, epCfg) {
+        if (!override || !/^https?:\/\//i.test(override)) return "";
+        let parsed;
+        try {
+          parsed = new URL(override);
+        } catch (_err) {
+          return "";
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+        if (parsed.username || parsed.password) return "";
+        const targetOrigin = parsed.origin;
+        const allow = new Set();
+        if (window.location.origin && window.location.origin !== "null") {
+          allow.add(window.location.origin);
+        }
+        const cfgRaw = String((epCfg && epCfg.api_origin) || "").trim();
+        if (cfgRaw) {
+          try {
+            allow.add(new URL(cfgRaw).origin);
+          } catch (_err) {
+            // Ignore malformed configured origin
+          }
+        }
+        const isLoopback =
+          parsed.protocol === "http:" &&
+          (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+        if (isLoopback || allow.has(targetOrigin)) {
+          return targetOrigin;
+        }
+        return "";
+      }
+
       function resolveApiOrigin(epCfg) {
         const params = new URLSearchParams(window.location.search);
         const override = (params.get("api") || "").trim();
         if (override === "same") {
           return "";
         }
-        if (/^https?:\/\//i.test(override)) {
-          return override.replace(/\/+$/, "");
+        const allowedOverride = parseAllowedApiOrigin(override, epCfg);
+        if (allowedOverride) {
+          return allowedOverride;
         }
         if (["localhost", "127.0.0.1", "47.122.111.202"].includes(window.location.hostname)) {
           return "";

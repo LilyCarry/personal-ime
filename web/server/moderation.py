@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any, Optional
 import unicodedata
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODERATION_DIR = Path(__file__).resolve().parents[2] / "local_moderation"
 
@@ -40,7 +43,7 @@ def sanitize_text(raw: str, max_len: int) -> str:
 
 
 def normalize_for_match(text: str) -> str:
-    """Normalize NFKC/lowercase and strip whitespace/separator punctuation for matching."""
+    """Normalize NFKC/lowercase and strip whitespace/separator punctuation/symbols for matching."""
     if not text:
         return ""
     nfkc = unicodedata.normalize("NFKC", str(text)).lower()
@@ -50,7 +53,8 @@ def normalize_for_match(text: str) -> str:
             continue
         if ch in _MATCH_SEPARATOR_CHARS:
             continue
-        if unicodedata.category(ch) in _MATCH_STRIP_CATEGORIES:
+        cat = unicodedata.category(ch)
+        if cat in _MATCH_STRIP_CATEGORIES or cat.startswith("P") or cat.startswith("S"):
             continue
         out.append(ch)
     return "".join(out)
@@ -126,18 +130,26 @@ class TextModerator:
             category = path.stem
 
             file_seen: set[str] = set()
-            with path.open("r", encoding="utf-8-sig") as fh:
-                for raw_line in fh:
-                    line = raw_line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    term = normalize_for_match(line)
-                    if len(term) < 2:
-                        continue
-                    file_seen.add(term)
-                    if term not in target_seen:
-                        target_seen.add(term)
-                        _insert_trie(target_trie, term, category)
+            file_terms: list[str] = []
+            try:
+                with path.open("r", encoding="utf-8-sig") as fh:
+                    for raw_line in fh:
+                        line = raw_line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        term = normalize_for_match(line)
+                        if len(term) < 2:
+                            continue
+                        file_terms.append(term)
+            except (OSError, UnicodeDecodeError):
+                logger.warning("Failed to read moderation wordlist: %s", path.name)
+                continue
+
+            for term in file_terms:
+                file_seen.add(term)
+                if term not in target_seen:
+                    target_seen.add(term)
+                    _insert_trie(target_trie, term, category)
 
             self._file_stats.append(
                 {

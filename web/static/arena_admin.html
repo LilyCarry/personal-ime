@@ -551,6 +551,49 @@
               </div>
             </div>
           </div>
+
+          <!-- 新手首抽池 -->
+          <div class="sub-card is-hidden" id="pool-card-starter" data-pool="starter" style="grid-column: 1 / -1;">
+            <div class="sub-card-head">
+              <div>
+                <h3 class="sub-card-title">新手首抽池 (starter, 开局 3选1)</h3>
+                <span class="sum-badge" id="sum-badge-starter">当前总和: 100%</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-normalize" data-pool="starter">
+                一键归一化至 100%
+              </button>
+            </div>
+
+            <div class="tier-prob-grid">
+              <div class="form-field">
+                <label class="field-label" for="prob-starter-A">A 级 (%)</label>
+                <input id="prob-starter-A" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="starter" data-tier="A" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-starter-S">S 级 (%)</label>
+                <input id="prob-starter-S" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="starter" data-tier="S" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-starter-SS">SS 级 (%)</label>
+                <input id="prob-starter-SS" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="starter" data-tier="SS" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="prob-starter-SSR">SSR 级 (%)</label>
+                <input id="prob-starter-SSR" type="number" step="0.5" min="0" max="100" class="text-input prob-input" data-pool="starter" data-tier="SSR" />
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="field-label" for="mul-starter-ime">辅助类倍率 (ime_assist)</label>
+                <input id="mul-starter-ime" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="mul-starter-chaos">整活类倍率 (chaos)</label>
+                <input id="mul-starter-chaos" type="number" step="0.05" min="0" max="10" class="text-input" />
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- 橡皮筋动态补偿 + 保底参数 -->
@@ -682,6 +725,7 @@
             <select id="sim-pool" class="select-input">
               <option value="winner">赢家强化池 (winner)</option>
               <option value="loser_revenge">败者复仇池 (loser_revenge)</option>
+              <option value="starter" id="sim-pool-starter" disabled hidden>新手首抽池 (starter)</option>
             </select>
           </div>
           <div class="form-field">
@@ -1056,6 +1100,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_admin.js?v=4"></script>
+  <script type="module" src="/static/js/arena_admin.js?v=6"></script>
 </body>
 </html>

@@ -191,3 +191,19 @@ def test_admin_sanitization_strips_invisible_and_combining_chars(tmp_path: Path)
     ann = hub.admin_send_announcement(text="Notice\x00\u200b\nLine2\u0301", sender="Admin\u202e")
     assert ann["text"] == "Notice Line2"
     assert ann["sender"] == "Admin"
+
+
+def test_moderation_symbol_evasion_and_corrupt_file_resilience(tmp_path: Path) -> None:
+    (tmp_path / "block_sym.txt").write_text("badtoken_sym\n", encoding="utf-8")
+    # Write invalid UTF-8 bytes into a second block file; reload must skip it safely
+    (tmp_path / "block_corrupt.txt").write_bytes(b"\xff\xfe\x80\x81invalid")
+
+    mod = TextModerator(tmp_path)
+    st = mod.stats()
+    assert st["total_terms"] == 1
+    assert [f["name"] for f in st["files"]] == ["block_sym.txt"]
+
+    # Unicode symbol (S) and punctuation (P) insertion evasion must still be blocked
+    allowed, cat = mod.check_text("b\u00b1a\u00d7d\u00a7t\u20acoken_sym")
+    assert allowed is False
+    assert cat == "block_sym"

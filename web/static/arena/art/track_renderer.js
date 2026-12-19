@@ -1,13 +1,13 @@
-import { roundRectPath, drawTag, drawCircle } from './primitives.js';
-import { createMapAdapter } from './map_adapter.js?v=3';
+import { roundRectPath, drawTag, drawCircle } from './primitives.js?v=2';
+import { createMapAdapter } from './map_adapter.js?v=4';
 import {
   drawClockTower,
   drawRoadSign,
   drawMeiLake,
   drawLibrary
-} from './landmarks.js?v=2';
+} from './landmarks.js?v=3';
 import { drawRunner } from './characters.js?v=3';
-import { drawBananaPeel, drawPropBadgeIcon } from './props.js';
+import { drawBananaPeel, drawPropBadgeIcon } from './props.js?v=2';
 
 const KEY_POOL = 'ASDFGHJKLQWERTYUIOPZXCVBNM'.split('');
 
@@ -111,6 +111,10 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       stumble
     } = data;
 
+    if (!Number.isFinite(s)) {
+      return st;
+    }
+
     if (!st.initialized || Math.abs(s - st.lastS) > 0.15) {
       st.lastS = s;
       st.trail.length = 0;
@@ -194,6 +198,9 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     if (nextAdapter) {
       adapter = nextAdapter;
       cam.initialized = false;
+      particles.length = 0;
+      runnerAnim.police = createRunnerState();
+      runnerAnim.thief = createRunnerState();
     }
   }
 
@@ -426,6 +433,62 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     };
   }
 
+  function drawOffscreenEdgeIndicator({
+    targetX,
+    targetY,
+    label,
+    bg,
+    fg,
+    strokeColor,
+    arrowFill,
+    marginX,
+    marginTop = 58,
+    marginBot = 28,
+    showFlag = false,
+    avoidPt = null
+  }) {
+    const cx = viewW / 2;
+    const cy = viewH / 2;
+    const dx = targetX - cx;
+    const dy = targetY - cy;
+    const ang = Math.atan2(dy, dx);
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const tX = Math.abs(cos) > 1e-5 ? ((cos > 0 ? viewW - marginX : marginX) - cx) / cos : 1e6;
+    const tY = Math.abs(sin) > 1e-5 ? ((sin > 0 ? viewH - marginBot : marginTop) - cy) / sin : 1e6;
+    const k = Math.min(Math.abs(tX), Math.abs(tY));
+    const ix = Math.max(marginX, Math.min(viewW - marginX, cx + cos * k));
+    let iy = cy + sin * k;
+    if (avoidPt && Math.abs(ix - avoidPt.x) < 96 && Math.abs(iy - avoidPt.y) < 28) {
+      iy = iy > viewH * 0.5 ? iy - 28 : iy + 28;
+    }
+    iy = Math.max(54, Math.min(viewH - 22, iy));
+
+    drawTag(ctx, label, ix, iy, bg, fg, strokeColor);
+    if (showFlag) {
+      drawMiniCheckeredFlag(ctx, Math.max(12, ix - 44), iy, 2, 2, 4.5);
+    }
+
+    const arrowX = Math.max(12, Math.min(viewW - 12, ix + cos * 44));
+    const arrowY = Math.max(48, Math.min(viewH - 12, iy + sin * 18));
+    ctx.save();
+    ctx.translate(arrowX, arrowY);
+    ctx.rotate(ang);
+    ctx.fillStyle = arrowFill;
+    ctx.strokeStyle = palette.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-4, -6);
+    ctx.lineTo(-4, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    return { x: ix, y: iy };
+  }
+
   function renderPlayView(state, timeSec, dt) {
     const world = adapter.world;
     const m = buildPlaySample(state, timeSec);
@@ -473,7 +536,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const targetCamX = focusPt.x + focusPt.tx * lookAhead;
     const targetCamY = focusPt.y + focusPt.ty * 35 - 10;
     const targetZoom = viewW < 420 ? 0.88 : 1.02;
-    updateCamera(targetCamX, targetCamY, targetZoom, dt);
+    updateCamera(targetCamX, targetCamY, targetZoom, safeDt);
 
     ctx.save();
     ctx.translate(viewW / 2, viewH / 2 + 12);
@@ -513,21 +576,23 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     );
     ctx.restore();
 
-    const focusScreenX = (focusPt.x - cam.x) * curZoom + viewW / 2;
-    const focusScreenY = (focusPt.y - cam.y) * curZoom + viewH / 2 + 12;
     const oppScreenX = (oppPt.x - cam.x) * curZoom + viewW / 2;
     const oppScreenY = (oppPt.y - cam.y) * curZoom + viewH / 2 + 12;
 
     if (m.fxMode === 'blackout') {
+      ctx.save();
       ctx.fillStyle = 'rgba(9, 9, 11, 0.96)';
       ctx.fillRect(0, 0, viewW, viewH);
       drawTag(ctx, '关灯全黑!', viewW / 2, viewH / 2, '#09090b', '#FACC15', '#FACC15');
+      ctx.restore();
     }
 
     if (m.fxMode === 'fever') {
+      ctx.save();
       ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
       ctx.lineWidth = 6;
       ctx.strokeRect(3, 3, viewW - 6, viewH - 6);
+      ctx.restore();
     }
 
     const finPt = adapter.sampleAt(finishS);
@@ -542,44 +607,18 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       oppScreenX < 24 || oppScreenX > viewW - 24 ||
       oppScreenY < 46 || oppScreenY > viewH - 20;
 
-    let oppEdgeY = null;
-    let oppEdgeX = null;
+    let oppEdge = null;
     if (oppOffscreen) {
-      const dx = oppScreenX - viewW / 2;
-      const dy = oppScreenY - viewH / 2;
-      const ang = Math.atan2(dy, dx);
-      const marginX = 56;
-      const marginTop = 58;
-      const marginBot = 28;
-      const cx = viewW / 2;
-      const cy = viewH / 2;
-      const cos = Math.cos(ang);
-      const sin = Math.sin(ang);
-      const tX = cos !== 0 ? ((cos > 0 ? viewW - marginX : marginX) - cx) / cos : 1e6;
-      const tY = sin !== 0 ? ((sin > 0 ? viewH - marginBot : marginTop) - cy) / sin : 1e6;
-      const k = Math.min(Math.abs(tX), Math.abs(tY));
-      const ix = cx + cos * k;
-      const iy = cy + sin * k;
-      oppEdgeX = ix;
-      oppEdgeY = iy;
-
-      const oppLabel = (isThiefCam ? '追兵 ' : '目标 ') + metersApart.toFixed(1) + 'm';
-      const oppBg = isThiefCam ? palette.policeBlue : palette.thiefOrange;
-      drawTag(ctx, oppLabel, ix, iy, oppBg, '#FFFFFF', palette.ink);
-      ctx.save();
-      ctx.translate(ix + cos * 44, iy + sin * 18);
-      ctx.rotate(ang);
-      ctx.fillStyle = palette.gold;
-      ctx.strokeStyle = palette.ink;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(8, 0);
-      ctx.lineTo(-4, -6);
-      ctx.lineTo(-4, 6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      oppEdge = drawOffscreenEdgeIndicator({
+        targetX: oppScreenX,
+        targetY: oppScreenY,
+        label: (isThiefCam ? '追兵 ' : '目标 ') + metersApart.toFixed(1) + 'm',
+        bg: isThiefCam ? palette.policeBlue : palette.thiefOrange,
+        fg: '#FFFFFF',
+        strokeColor: palette.ink,
+        arrowFill: palette.gold,
+        marginX: 56
+      });
     }
 
     // Finish line direction indicator (offscreen edge pointer or onscreen finish badge)
@@ -587,42 +626,18 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       finScreenX < 28 || finScreenX > viewW - 28 ||
       finScreenY < 46 || finScreenY > viewH - 22;
     if (finOffscreen) {
-      const dx = finScreenX - viewW / 2;
-      const dy = finScreenY - viewH / 2;
-      const ang = Math.atan2(dy, dx);
-      const marginX = 62;
-      const marginTop = 58;
-      const marginBot = 28;
-      const cx = viewW / 2;
-      const cy = viewH / 2;
-      const cos = Math.cos(ang);
-      const sin = Math.sin(ang);
-      const tX = cos !== 0 ? ((cos > 0 ? viewW - marginX : marginX) - cx) / cos : 1e6;
-      const tY = sin !== 0 ? ((sin > 0 ? viewH - marginBot : marginTop) - cy) / sin : 1e6;
-      const k = Math.min(Math.abs(tX), Math.abs(tY));
-      const fx = cx + cos * k;
-      let fy = cy + sin * k;
-      if (oppEdgeX !== null && Math.abs(fx - oppEdgeX) < 96 && Math.abs(fy - oppEdgeY) < 28) {
-        fy = fy > viewH * 0.5 ? fy - 28 : fy + 28;
-      }
-      fy = Math.max(54, Math.min(viewH - 22, fy));
-
-      drawTag(ctx, `终点 ${Math.ceil(thiefFinishMeters)}m`, fx, fy, '#18181B', '#FEF08A', '#FACC15');
-      drawMiniCheckeredFlag(ctx, fx - 44, fy, 2, 2, 4.5);
-      ctx.save();
-      ctx.translate(fx + cos * 44, fy + sin * 18);
-      ctx.rotate(ang);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.strokeStyle = palette.ink;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(8, 0);
-      ctx.lineTo(-4, -6);
-      ctx.lineTo(-4, 6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      drawOffscreenEdgeIndicator({
+        targetX: finScreenX,
+        targetY: finScreenY,
+        label: `终点 ${Math.ceil(thiefFinishMeters)}m`,
+        bg: '#18181B',
+        fg: '#FEF08A',
+        strokeColor: '#FACC15',
+        arrowFill: '#FFFFFF',
+        marginX: 62,
+        showFlag: true,
+        avoidPt: oppEdge
+      });
     } else {
       drawTag(ctx, '黑白格终点!', finScreenX, Math.max(54, finScreenY - 40), '#18181B', '#FEF08A', '#FACC15');
     }
@@ -687,7 +702,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const spanY = Math.abs(pPt.y - tPt.y) + 170;
     const fitZoom = Math.min((viewW - 24) / spanX, (viewH - 56) / spanY);
     const targetZoom = Math.max(0.42, Math.min(0.96, fitZoom));
-    updateCamera(midX, midY - 8, targetZoom, dt);
+    updateCamera(midX, midY - 8, targetZoom, safeDt);
 
     ctx.save();
     ctx.translate(viewW / 2, viewH / 2 + 16);
@@ -762,8 +777,10 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const offsetX = (viewW - world.width * scale) / 2;
     const offsetY = (availH - world.height * scale) / 2 + 4;
 
+    ctx.save();
     ctx.fillStyle = palette.ground;
     ctx.fillRect(0, 0, viewW, viewH);
+    ctx.restore();
 
     ctx.save();
     ctx.translate(offsetX, offsetY);
@@ -784,6 +801,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       const p = adapter.sampleAt(rm.ps);
       const t = adapter.sampleAt(rm.ts);
       const lane = (idx % 2 === 0 ? 1 : -1) * 14;
+      ctx.save();
       ctx.strokeStyle = 'rgba(24,24,27,0.35)';
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
@@ -805,6 +823,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
       ctx.textAlign = 'center';
       ctx.strokeText(rm.label, p.x + p.nx * lane, p.y + p.ny * lane - 15);
       ctx.fillText(rm.label, p.x + p.nx * lane, p.y + p.ny * lane - 15);
+      ctx.restore();
     });
 
     const featured = state.featured || {
@@ -857,13 +876,16 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.restore();
 
     if (state.fxMode === 'blackout') {
+      ctx.save();
       ctx.fillStyle = 'rgba(9, 9, 11, 0.65)';
       ctx.fillRect(0, 0, viewW, viewH - tickerH);
       drawTag(ctx, '焦点局正在触发：关灯无刻', viewW / 2, 26, palette.ink, palette.gold, palette.gold);
+      ctx.restore();
     } else {
       drawTag(ctx, '焦点对局特写 · 全班多组并发追逐中', Math.min(viewW / 2, 138), 20, '#FFFFFF', palette.ink, palette.ink);
     }
 
+    ctx.save();
     ctx.fillStyle = palette.ink;
     ctx.fillRect(0, viewH - tickerH, viewW, tickerH);
     const tickerText = state.tickerText ||
@@ -875,6 +897,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(tickerText, viewW > tw + 24 ? 14 : scrollX, viewH - tickerH / 2 + 1);
+    ctx.restore();
   }
 
   function renderAtlasView(timeSec) {
@@ -1039,7 +1062,6 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     resize,
     render,
     setMapAdapter,
-    getMapAdapter: () => adapter,
-    getSpline: () => adapter.spline
+    getMapAdapter: () => adapter
   };
 }

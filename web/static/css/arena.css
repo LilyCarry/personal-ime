@@ -114,8 +114,7 @@ body {
 }
 
 .icon-btn,
-.mini-nav-btn,
-.corner-link {
+.mini-nav-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -533,12 +532,6 @@ body {
   font-size: 10px;
   font-weight: 900;
   vertical-align: middle;
-}
-
-.player-sub {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--muted);
 }
 
 .status-action-btn {
@@ -976,9 +969,11 @@ body {
   left: 0;
   top: 0;
   bottom: 0;
-  width: 0%;
+  width: 100%;
   background: #86efac;
-  transition: width 0.08s linear;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 .auto-bar-text {
@@ -1118,7 +1113,7 @@ body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: none;
   transition: transform 0.05s ease, background-color 0.08s ease;
 }
 
@@ -1167,11 +1162,6 @@ body {
 
 .vkey.is-fever {
   background: linear-gradient(155deg, #fef08a 0%, #facc15 60%, #f59e0b 100%);
-}
-
-.vkey.is-target .key-pop,
-.vkey.is-pressed .key-pop {
-  opacity: 1;
 }
 
 /* 5. 3D 抽卡舞台（保留层叠规则，不污染 #draft-card-grid） */
@@ -1604,6 +1594,59 @@ body {
   gap: 8px;
 }
 
+.draft-stage.is-starter {
+  height: auto;
+  min-height: 392px;
+}
+
+.draft-starter-sub {
+  position: relative;
+  z-index: 10;
+  padding: 5px 10px;
+  background: #fef9c3;
+  border-bottom: 1.5px solid var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  color: #713f12;
+  text-align: center;
+  line-height: 1.3;
+}
+
+.draft-after-actions.is-starter {
+  grid-template-columns: 1fr;
+}
+
+.guide-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.guide-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.guide-seg {
+  width: 24px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  background: #e7e5e4;
+  transition: background-color 0.2s ease;
+}
+
+.guide-seg.is-active {
+  background: var(--target);
+}
+
+.guide-seg.is-done {
+  background: var(--neighbor);
+}
+
 .guide-rules-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1617,9 +1660,20 @@ body {
   background: var(--panel);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   font-size: 10.5px;
-  line-height: 1.25;
+  line-height: 1.28;
+}
+
+.guide-rule-chip strong {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.guide-rule-chip span {
+  color: var(--muted);
+  font-weight: 600;
 }
 
 .guide-tryout-box {
@@ -1652,10 +1706,30 @@ body {
 .mini-track-line {
   position: absolute;
   left: 10px;
-  right: 10px;
+  right: 20px;
   top: 50%;
   height: 2px;
   border-top: 2px dashed #a8a29e;
+  z-index: 0;
+}
+
+.guide-finish-line {
+  position: absolute;
+  right: 8px;
+  top: 2px;
+  bottom: 2px;
+  width: 10px;
+  border-left: 1.5px solid var(--ink);
+  border-right: 1.5px solid var(--ink);
+  background-color: #ffffff;
+  background-image: conic-gradient(
+    #18181b 90deg,
+    #ffffff 90deg 180deg,
+    #18181b 180deg 270deg,
+    #ffffff 270deg
+  );
+  background-size: 8px 8px;
+  z-index: 1;
 }
 
 .mini-runner {
@@ -1677,7 +1751,11 @@ body {
 }
 
 .mini-runner.is-police { background: var(--police); left: 16%; }
-.mini-runner.is-thief { background: var(--target); left: 76%; }
+.mini-runner.is-thief { background: var(--target); left: 72%; }
+
+.guide-done-btn {
+  margin-top: 2px;
+}
 
 .guide-prompt {
   text-align: center;

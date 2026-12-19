@@ -24,6 +24,38 @@ const ANNOUNCEMENT_KIND_META = {
 
 let apiOrigin = "";
 
+function parseAllowedApiOrigin(override, epCfg) {
+  if (!override || !/^https?:\/\//i.test(override)) return "";
+  let parsed;
+  try {
+    parsed = new URL(override);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  if (parsed.username || parsed.password) return "";
+  const targetOrigin = parsed.origin;
+  const allow = new Set();
+  if (location.origin && location.origin !== "null") {
+    allow.add(location.origin);
+  }
+  const cfgRaw = String(epCfg?.api_origin || "").trim();
+  if (cfgRaw) {
+    try {
+      allow.add(new URL(cfgRaw).origin);
+    } catch {
+      // Ignore malformed configured origin
+    }
+  }
+  const isLoopback =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+  if (isLoopback || allow.has(targetOrigin)) {
+    return targetOrigin;
+  }
+  return "";
+}
+
 async function loadEndpoints() {
   const params = new URLSearchParams(location.search);
   const override = (params.get("api") || "").trim();
@@ -31,23 +63,25 @@ async function loadEndpoints() {
     apiOrigin = "";
     return;
   }
-  if (/^https?:\/\//i.test(override)) {
-    apiOrigin = override.replace(/\/+$/, "");
+  let cfg = {};
+  try {
+    const res = await fetch("/static/arena/config/endpoints.json?v=1");
+    if (res.ok) {
+      cfg = await res.json();
+    }
+  } catch {
+    cfg = {};
+  }
+  const allowedOverride = parseAllowedApiOrigin(override, cfg);
+  if (allowedOverride) {
+    apiOrigin = allowedOverride;
     return;
   }
   if (["localhost", "127.0.0.1", "47.122.111.202"].includes(location.hostname)) {
     apiOrigin = "";
     return;
   }
-  try {
-    const res = await fetch("/static/arena/config/endpoints.json?v=1");
-    if (res.ok) {
-      const cfg = await res.json();
-      apiOrigin = String(cfg?.api_origin || "").trim().replace(/\/+$/, "");
-    }
-  } catch {
-    apiOrigin = "";
-  }
+  apiOrigin = String(cfg?.api_origin || "").trim().replace(/\/+$/, "");
 }
 
 const state = {
@@ -56,12 +90,16 @@ const state = {
   autoRefresh: true,
   pollTimerId: null,
   pollInFlight: false,
+  pollPending: false,
+  pollPendingSilent: true,
   overview: null,
   bots: [],
   config: null,
   announcements: [],
   megaphoneSettings: { muted: false, cooldown_sec: 3.0 },
   megaphoneSettingsSynced: false,
+  lastMegaphoneMuted: null,
+  lastMegaphoneCooldown: null,
   boardSearchQuery: "",
 };
 
@@ -123,11 +161,24 @@ async function apiFetch(path, options = {}) {
   }
 
   const url = path.startsWith("/") ? `${apiOrigin}${path}` : path;
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 8000) : null;
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller ? controller.signal : undefined,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("请求超时 (8s)，请检查网络或服务状态");
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+  }
 
   let data = null;
   try {
@@ -180,7 +231,7 @@ function startPolling() {
   stopPolling();
   if (!state.token || !state.autoRefresh) return;
   state.pollTimerId = window.setInterval(() => {
-    if (state.autoRefresh && state.token) {
+    if (state.autoRefresh && state.token && !document.hidden) {
       refreshLiveData({ silent: true });
     }
   }, POLL_INTERVAL_MS);
@@ -189,7 +240,10 @@ function startPolling() {
 function logoutToAuthGate(errorMsg = "") {
   stopPolling();
   state.token = "";
+  state.pollPending = false;
   state.megaphoneSettingsSynced = false;
+  state.lastMegaphoneMuted = null;
+  state.lastMegaphoneCooldown = null;
   sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   $("console-shell").classList.add("is-hidden");
   $("auth-gate").classList.remove("is-hidden");
@@ -231,8 +285,25 @@ async function verifyAndLogin(token, { fromStorage = false } = {}) {
 
 /* ==================== 实时数据拉取与 KPI 渲染 ==================== */
 
+function renderActiveTabContent() {
+  if (state.activeTab === "bots") {
+    renderBotsTable();
+  } else if (state.activeTab === "board") {
+    renderRoomsTable();
+    renderArenaLeaderboard();
+    renderLegacyLeaderboard();
+  } else if (state.activeTab === "megaphone") {
+    renderAnnouncementsPanel();
+  }
+}
+
 async function refreshLiveData({ silent = false } = {}) {
-  if (!state.token || state.pollInFlight) return;
+  if (!state.token) return;
+  if (state.pollInFlight) {
+    state.pollPending = true;
+    if (!silent) state.pollPendingSilent = false;
+    return;
+  }
   state.pollInFlight = true;
   try {
     const [overview, botsRes] = await Promise.all([
@@ -246,11 +317,7 @@ async function refreshLiveData({ silent = false } = {}) {
       state.megaphoneSettings = overview.megaphone_settings;
     }
     renderKpis();
-    renderBotsTable();
-    renderRoomsTable();
-    renderArenaLeaderboard();
-    renderLegacyLeaderboard();
-    renderAnnouncementsPanel();
+    renderActiveTabContent();
     updateSyncStamp();
     if (!silent) {
       showToast("数据已刷新", "success");
@@ -261,6 +328,12 @@ async function refreshLiveData({ silent = false } = {}) {
     }
   } finally {
     state.pollInFlight = false;
+    if (state.pollPending && state.token) {
+      const nextSilent = state.pollPendingSilent;
+      state.pollPending = false;
+      state.pollPendingSilent = true;
+      refreshLiveData({ silent: nextSilent });
+    }
   }
 }
 
@@ -315,13 +388,11 @@ function renderBotsTable() {
     return;
   }
 
-  // 如果用户正在直接编辑某一行速度输入框，保留其输入避免打断
+  // 如果用户正在直接编辑某一行速度输入框或切换阵营下拉框，保留焦点避免打断
   const activeEl = document.activeElement;
-  const focusedBotId =
-    activeEl && activeEl.dataset && activeEl.dataset.action === "bot-cps-input"
-      ? activeEl.dataset.id
-      : null;
-  if (focusedBotId) return;
+  const focusedBotAction =
+    activeEl && activeEl.dataset ? activeEl.dataset.action : null;
+  if (focusedBotAction === "bot-cps-input" || focusedBotAction === "bot-role") return;
 
   tbody.innerHTML = bots
     .map((bot) => {
@@ -761,15 +832,19 @@ function renderAnnouncementsPanel(syncInputs = false) {
       : "btn btn-danger btn-quick-mute";
   }
 
-  if (!state.megaphoneSettingsSynced || syncInputs) {
+  const mutedCb = $("megaphone-muted-checkbox");
+  const cooldownInput = $("megaphone-cooldown-input");
+  const mutedChanged = state.lastMegaphoneMuted !== muted;
+  const cooldownChanged = state.lastMegaphoneCooldown !== cooldown;
+  if (!state.megaphoneSettingsSynced || syncInputs || mutedChanged || cooldownChanged) {
     state.megaphoneSettingsSynced = true;
-    const mutedCb = $("megaphone-muted-checkbox");
-    const cooldownInput = $("megaphone-cooldown-input");
-    if (mutedCb && document.activeElement !== mutedCb) {
+    if (mutedCb && document.activeElement !== mutedCb && (syncInputs || mutedChanged)) {
       mutedCb.checked = muted;
+      state.lastMegaphoneMuted = muted;
     }
-    if (cooldownInput && document.activeElement !== cooldownInput) {
+    if (cooldownInput && document.activeElement !== cooldownInput && (syncInputs || cooldownChanged)) {
       cooldownInput.value = String(cooldown);
+      state.lastMegaphoneCooldown = cooldown;
     }
   }
 
@@ -840,17 +915,30 @@ async function loadConfig({ notify = false } = {}) {
 }
 
 function getPoolPrefix(poolName) {
-  return poolName === "winner" ? "winner" : "loser";
+  if (poolName === "winner") return "winner";
+  if (poolName === "starter") return "starter";
+  return "loser";
+}
+
+function getActivePoolNames() {
+  const pools = state.config?.drop_rates?.pools || {};
+  const names = ["winner", "loser_revenge"];
+  if (pools && Object.prototype.hasOwnProperty.call(pools, "starter") && pools.starter) {
+    names.push("starter");
+  }
+  return names;
 }
 
 function updatePoolSumBadge(poolName) {
   const prefix = getPoolPrefix(poolName);
+  const badge = $(`sum-badge-${poolName}`);
+  if (!badge) return 0;
   let sum = 0;
   for (const tier of TIERS) {
-    const val = Number($(`prob-${prefix}-${tier}`).value || 0);
+    const input = $(`prob-${prefix}-${tier}`);
+    const val = Number(input?.value || 0);
     sum += Number.isFinite(val) ? val : 0;
   }
-  const badge = $(`sum-badge-${poolName}`);
   const rounded = Math.round(sum * 100) / 100;
   badge.textContent = `当前总和: ${rounded}%`;
   if (Math.abs(sum - 100) > 0.05) {
@@ -863,7 +951,8 @@ function updatePoolSumBadge(poolName) {
 
 function normalizePool(poolName) {
   const prefix = getPoolPrefix(poolName);
-  const inputs = TIERS.map((tier) => $(`prob-${prefix}-${tier}`));
+  const inputs = TIERS.map((tier) => $(`prob-${prefix}-${tier}`)).filter(Boolean);
+  if (!inputs.length) return;
   const vals = inputs.map((el) => Math.max(0, Number(el.value || 0)));
   const total = vals.reduce((acc, v) => acc + v, 0);
 
@@ -891,17 +980,34 @@ function populateDropRatesForm() {
   const dr = state.config?.drop_rates;
   if (!dr || !dr.pools) return;
 
-  for (const poolName of ["winner", "loser_revenge"]) {
+  const hasStarter = Boolean(Object.prototype.hasOwnProperty.call(dr.pools, "starter") && dr.pools.starter);
+  const starterCard = $("pool-card-starter");
+  if (starterCard) {
+    starterCard.classList.toggle("is-hidden", !hasStarter);
+  }
+  const starterSimOpt = $("sim-pool-starter");
+  if (starterSimOpt) {
+    starterSimOpt.disabled = !hasStarter;
+    starterSimOpt.hidden = !hasStarter;
+    if (!hasStarter && $("sim-pool")?.value === "starter") {
+      $("sim-pool").value = "winner";
+    }
+  }
+
+  for (const poolName of getActivePoolNames()) {
     const prefix = getPoolPrefix(poolName);
     const pool = dr.pools[poolName] || {};
     const probs = pool.tier_probs || {};
     const muls = pool.category_multipliers || {};
 
     for (const tier of TIERS) {
-      $(`prob-${prefix}-${tier}`).value = String(probs[tier] ?? 0);
+      const input = $(`prob-${prefix}-${tier}`);
+      if (input) input.value = String(probs[tier] ?? 0);
     }
-    $(`mul-${prefix}-ime`).value = String(muls.ime_assist ?? 1.0);
-    $(`mul-${prefix}-chaos`).value = String(muls.chaos ?? 1.0);
+    const imeEl = $(`mul-${prefix}-ime`);
+    const chaosEl = $(`mul-${prefix}-chaos`);
+    if (imeEl) imeEl.value = String(muls.ime_assist ?? 1.0);
+    if (chaosEl) chaosEl.value = String(muls.chaos ?? 1.0);
     updatePoolSumBadge(poolName);
   }
 
@@ -930,7 +1036,7 @@ function populateDropRatesForm() {
 function collectDropRatesPayload() {
   const base = deepClone(state.config?.drop_rates || { version: "1.0.0", tiers: [...TIERS], pools: {}, rubber_banding: {}, rules: {} });
 
-  for (const poolName of ["winner", "loser_revenge"]) {
+  for (const poolName of getActivePoolNames()) {
     const prefix = getPoolPrefix(poolName);
     const sum = updatePoolSumBadge(poolName);
     if (Math.abs(sum - 100) > 0.05) {
@@ -938,60 +1044,64 @@ function collectDropRatesPayload() {
     }
     base.pools[poolName] = base.pools[poolName] || {};
     base.pools[poolName].tier_probs = {
-      A: Number($(`prob-${prefix}-A`).value),
-      S: Number($(`prob-${prefix}-S`).value),
-      SS: Number($(`prob-${prefix}-SS`).value),
-      SSR: Number($(`prob-${prefix}-SSR`).value),
+      A: parseFiniteNumber($(`prob-${prefix}-A`).value, `${poolName} A级概率`, { min: 0, max: 100 }),
+      S: parseFiniteNumber($(`prob-${prefix}-S`).value, `${poolName} S级概率`, { min: 0, max: 100 }),
+      SS: parseFiniteNumber($(`prob-${prefix}-SS`).value, `${poolName} SS级概率`, { min: 0, max: 100 }),
+      SSR: parseFiniteNumber($(`prob-${prefix}-SSR`).value, `${poolName} SSR级概率`, { min: 0, max: 100 }),
     };
     base.pools[poolName].category_multipliers = {
-      ime_assist: Number($(`mul-${prefix}-ime`).value),
-      chaos: Number($(`mul-${prefix}-chaos`).value),
+      ime_assist: parseFiniteNumber($(`mul-${prefix}-ime`).value, `${poolName} 辅助倍率`, { min: 0, max: 10 }),
+      chaos: parseFiniteNumber($(`mul-${prefix}-chaos`).value, `${poolName} 整活倍率`, { min: 0, max: 10 }),
     };
   }
 
   base.rubber_banding = base.rubber_banding || {};
   base.rubber_banding.rank_bottom_50_pct = {
     ...(base.rubber_banding.rank_bottom_50_pct || {}),
-    chaos_weight_mul: Number($("rb-bottom-chaos").value),
+    chaos_weight_mul: parseFiniteNumber($("rb-bottom-chaos").value, "榜后50% chaos倍率", { min: 0, max: 10 }),
     tier_deltas: {
-      A: Number($("rb-bottom-dA").value),
-      S: Number($("rb-bottom-dS").value),
-      SS: Number($("rb-bottom-dSS").value),
-      SSR: Number($("rb-bottom-dSSR").value),
+      A: parseFiniteNumber($("rb-bottom-dA").value, "榜后50% dA"),
+      S: parseFiniteNumber($("rb-bottom-dS").value, "榜后50% dS"),
+      SS: parseFiniteNumber($("rb-bottom-dSS").value, "榜后50% dSS"),
+      SSR: parseFiniteNumber($("rb-bottom-dSSR").value, "榜后50% dSSR"),
     },
   };
   base.rubber_banding.lose_streak_2_plus = {
     ...(base.rubber_banding.lose_streak_2_plus || {}),
-    chaos_weight_mul: Number($("rb-lose-chaos").value),
+    chaos_weight_mul: parseFiniteNumber($("rb-lose-chaos").value, "2连败 chaos倍率", { min: 0, max: 10 }),
     guarantee_min_tier: $("rb-lose-min-tier").value,
     tier_deltas: {
-      A: Number($("rb-lose-dA").value),
-      S: Number($("rb-lose-dS").value),
-      SS: Number($("rb-lose-dSS").value),
-      SSR: Number($("rb-lose-dSSR").value),
+      A: parseFiniteNumber($("rb-lose-dA").value, "2连败 dA"),
+      S: parseFiniteNumber($("rb-lose-dS").value, "2连败 dS"),
+      SS: parseFiniteNumber($("rb-lose-dSS").value, "2连败 dSS"),
+      SSR: parseFiniteNumber($("rb-lose-dSSR").value, "2连败 dSSR"),
     },
   };
   base.rubber_banding.win_streak_3_plus = {
     ...(base.rubber_banding.win_streak_3_plus || {}),
-    chaos_weight_mul: Number($("rb-win-chaos").value),
+    chaos_weight_mul: parseFiniteNumber($("rb-win-chaos").value, "3连胜 chaos倍率", { min: 0, max: 10 }),
     tier_deltas: {
-      A: Number($("rb-win-dA").value),
-      S: Number($("rb-win-dS").value),
-      SS: Number($("rb-win-dSS").value),
-      SSR: Number($("rb-win-dSSR").value),
+      A: parseFiniteNumber($("rb-win-dA").value, "3连胜 dA"),
+      S: parseFiniteNumber($("rb-win-dS").value, "3连胜 dS"),
+      SS: parseFiniteNumber($("rb-win-dSS").value, "3连胜 dSS"),
+      SSR: parseFiniteNumber($("rb-win-dSSR").value, "3连胜 dSSR"),
     },
   };
 
   base.rules = {
     ...(base.rules || {}),
-    ssr_pity_after_rounds: Number($("dr-pity-rounds").value),
-    ssr_pity_multiplier: Number($("dr-pity-mul").value),
-    max_ssr_per_draft: Number($("dr-max-ssr").value),
+    ssr_pity_after_rounds: parseFiniteNumber($("dr-pity-rounds").value, "SSR保底轮次", { min: 0, max: 50 }),
+    ssr_pity_multiplier: parseFiniteNumber($("dr-pity-mul").value, "SSR保底倍率", { min: 1, max: 20 }),
+    max_ssr_per_draft: parseFiniteNumber($("dr-max-ssr").value, "单轮最多SSR", { min: 0, max: 3 }),
   };
   return base;
 }
 
 async function saveDropRates() {
+  if (!state.config) {
+    showToast("配置尚未加载完成，请稍后重试", "warn");
+    return;
+  }
   try {
     const drop_rates = collectDropRatesPayload();
     const persist = $("config-persist-checkbox").checked;
@@ -1146,20 +1256,41 @@ function renderCardsTable() {
     .join("");
 }
 
+function parseFiniteNumber(raw, label, { min = -Infinity, max = Infinity } = {}) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new Error(`${label} 必须是有效数字`);
+  }
+  if (n < min || n > max) {
+    throw new Error(`${label} 超出范围 (${min}..${max})`);
+  }
+  return n;
+}
+
 async function saveCardsConfig() {
+  if (!state.config) {
+    showToast("配置尚未加载完成，请稍后重试", "warn");
+    return;
+  }
   const baseCards = deepClone(state.config?.cards || []);
   const rows = $("cards-tbody").querySelectorAll("tr[data-card-id]");
   const edits = new Map();
-  rows.forEach((tr) => {
-    const cid = tr.dataset.cardId;
-    const tierEl = tr.querySelector('[data-card-field="tier"]');
-    const weightEl = tr.querySelector('[data-card-field="weight"]');
-    if (!cid || !tierEl || !weightEl) return;
-    edits.set(cid, {
-      tier: tierEl.value,
-      weight: Math.max(0, Number(weightEl.value || 0)),
+  try {
+    rows.forEach((tr) => {
+      const cid = tr.dataset.cardId;
+      const tierEl = tr.querySelector('[data-card-field="tier"]');
+      const weightEl = tr.querySelector('[data-card-field="weight"]');
+      if (!cid || !tierEl || !weightEl) return;
+      const weight = parseFiniteNumber(weightEl.value, `卡牌 ${cid} 权重`, { min: 0, max: 1000 });
+      edits.set(cid, {
+        tier: tierEl.value,
+        weight,
+      });
     });
-  });
+  } catch (err) {
+    showToast(err.message || "卡牌权重输入无效", "error");
+    return;
+  }
 
   const payloadCards = baseCards.map((card) => {
     const patch = edits.get(card.id);
@@ -1204,20 +1335,38 @@ function populateRulesForm() {
 }
 
 async function saveRulesConfig() {
+  if (!state.config) {
+    showToast("配置尚未加载完成，请稍后重试", "warn");
+    return;
+  }
   const baseRules = deepClone(state.config?.rules || { version: "1.0.0", match: {}, sync: {}, roguelike: {} });
   baseRules.match = baseRules.match || {};
   baseRules.sync = baseRules.sync || {};
   baseRules.roguelike = baseRules.roguelike || {};
 
-  const roundDur = Number($("rule-round-duration").value);
-  const gap = Number($("rule-initial-gap").value);
-  const track = Number($("rule-track-length").value);
-  const ghostSec = Number($("rule-ghost-fallback").value);
-  const maxPassive = Number($("rule-max-passive").value);
-  const maxLevel = Number($("rule-max-level").value);
-  const speedCap = Number($("rule-speed-cap").value);
-  const skipBonus = Number($("rule-skip-bonus").value);
-  const bountyStreak = Number($("rule-bounty-streak").value);
+  let roundDur;
+  let gap;
+  let track;
+  let ghostSec;
+  let maxPassive;
+  let maxLevel;
+  let speedCap;
+  let skipBonus;
+  let bountyStreak;
+  try {
+    roundDur = parseFiniteNumber($("rule-round-duration").value, "单局时长", { min: 5, max: 120 });
+    gap = parseFiniteNumber($("rule-initial-gap").value, "警匪初始间距", { min: 2, max: 50 });
+    track = parseFiniteNumber($("rule-track-length").value, "赛道总长", { min: 20, max: 300 });
+    ghostSec = parseFiniteNumber($("rule-ghost-fallback").value, "幽灵接管等待秒数", { min: 1, max: 15 });
+    maxPassive = parseFiniteNumber($("rule-max-passive").value, "最大被动卡槽数", { min: 1, max: 8 });
+    maxLevel = parseFiniteNumber($("rule-max-level").value, "卡牌最高等级", { min: 1, max: 5 });
+    speedCap = parseFiniteNumber($("rule-speed-cap").value, "速度倍率上限", { min: 1.0, max: 3.0 });
+    skipBonus = parseFiniteNumber($("rule-skip-bonus").value, "放弃抽卡奖励积分", { min: 0, max: 200 });
+    bountyStreak = parseFiniteNumber($("rule-bounty-streak").value, "悬赏触发连胜数", { min: 1, max: 20 });
+  } catch (err) {
+    showToast(err.message || "规则参数无效", "error");
+    return;
+  }
 
   if (gap >= track) {
     showToast("警匪初始间距必须小于赛道总长", "error");
@@ -1264,9 +1413,10 @@ async function resetConfigDefaults() {
       body: { persist },
     });
     state.config = {
-      rules: res.rules,
-      cards: res.cards,
-      drop_rates: res.drop_rates,
+      ...(state.config || {}),
+      rules: res.rules ?? state.config?.rules,
+      cards: res.cards ?? state.config?.cards,
+      drop_rates: res.drop_rates ?? state.config?.drop_rates,
     };
     populateDropRatesForm();
     renderCardsTable();
@@ -1292,6 +1442,7 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("is-active", panel.id === `panel-${tabName}`);
   });
+  renderActiveTabContent();
 }
 
 function bindEvents() {
@@ -1525,16 +1676,44 @@ function bindEvents() {
     event.preventDefault();
     const playerId = $("edit-player-id").value;
     const passives = {};
-    document.querySelectorAll(".edit-passive-card").forEach((sel) => {
+    const passiveSelects = Array.from(document.querySelectorAll(".edit-passive-card"));
+    for (const sel of passiveSelects) {
       const cid = sel.value.trim();
-      if (!cid) return;
+      if (!cid) continue;
+      if (Object.prototype.hasOwnProperty.call(passives, cid)) {
+        showToast(`被动卡槽存在重复卡牌：${getCardDisplayName(cid)}`, "error");
+        return;
+      }
       const lvSel = document.querySelector(`.edit-passive-level[data-slot="${sel.dataset.slot}"]`);
-      const lv = Math.max(1, Math.min(3, Number(lvSel?.value || 1)));
-      passives[cid] = lv;
-    });
+      const lvRaw = Number(lvSel?.value || 1);
+      if (!Number.isFinite(lvRaw)) {
+        showToast("被动卡等级必须是有效数字", "error");
+        return;
+      }
+      passives[cid] = Math.max(1, Math.min(3, Math.round(lvRaw)));
+    }
+
+    let scoreVal;
+    let coinsVal;
+    let bountyVal;
+    let winsVal;
+    let lossesVal;
+    let streakVal;
+    let activeStockVal;
+    try {
+      scoreVal = Math.max(0, parseFiniteNumber($("edit-player-score").value, "积分", { min: 0 }));
+      coinsVal = Math.max(0, parseFiniteNumber($("edit-player-coins").value, "金币", { min: 0 }));
+      bountyVal = Math.max(0, parseFiniteNumber($("edit-player-bounty").value, "赏金", { min: 0 }));
+      winsVal = Math.max(0, parseFiniteNumber($("edit-player-wins").value, "胜场", { min: 0 }));
+      lossesVal = Math.max(0, parseFiniteNumber($("edit-player-losses").value, "负场", { min: 0 }));
+      streakVal = Math.max(0, parseFiniteNumber($("edit-player-streak").value, "连胜", { min: 0 }));
+      activeStockVal = parseFiniteNumber($("edit-player-active-stock").value || 0, "主动卡库存", { min: 0, max: 5 });
+    } catch (err) {
+      showToast(err.message || "玩家数值输入无效", "error");
+      return;
+    }
 
     const activeCardVal = $("edit-player-active-card").value.trim();
-    const activeStockVal = Math.max(0, Math.min(5, Number($("edit-player-active-stock").value || 0)));
     const nextBuffs = [];
     document.querySelectorAll('input[name="edit-next-buff"]:checked').forEach((cb) => {
       nextBuffs.push(cb.value);
@@ -1542,15 +1721,15 @@ function bindEvents() {
 
     const payload = {
       nickname: $("edit-player-nickname").value.trim(),
-      score: Math.max(0, Number($("edit-player-score").value || 0)),
-      coins: Math.max(0, Number($("edit-player-coins").value || 0)),
-      bounty_coins: Math.max(0, Number($("edit-player-bounty").value || 0)),
-      wins: Math.max(0, Number($("edit-player-wins").value || 0)),
-      losses: Math.max(0, Number($("edit-player-losses").value || 0)),
-      win_streak: Math.max(0, Number($("edit-player-streak").value || 0)),
+      score: scoreVal,
+      coins: coinsVal,
+      bounty_coins: bountyVal,
+      wins: winsVal,
+      losses: lossesVal,
+      win_streak: streakVal,
       passives,
       active_card: activeCardVal && activeStockVal > 0 ? activeCardVal : null,
-      active_stock: activeCardVal && activeStockVal > 0 ? activeStockVal : 0,
+      active_stock: activeCardVal && activeStockVal > 0 ? Math.round(activeStockVal) : 0,
       next_match_buffs: nextBuffs,
     };
     try {
@@ -1675,6 +1854,12 @@ function bindEvents() {
   $("sim-iterations").addEventListener("input", (event) => {
     const val = Math.max(100, Math.min(5000, Number(event.target.value || 1000)));
     $("btn-run-sim").textContent = `运行 ${val} 次模拟`;
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.autoRefresh && state.token) {
+      refreshLiveData({ silent: true });
+    }
   });
 }
 

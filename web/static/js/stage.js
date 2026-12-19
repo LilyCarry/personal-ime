@@ -185,6 +185,7 @@
   // ---------------------------------------------------------------------------
   // State & DOM
   // ---------------------------------------------------------------------------
+  const POLL_TIMEOUT_MS = 6000;
   const state = {
     currentMod: 0,
     sidebarVisible: false,
@@ -193,6 +194,12 @@
     knownRanks: new Map(),
     apiOrigin: "",
     pollTimer: null,
+    pollInFlight: false,
+    lastCommentsSig: "",
+    lastBoardSig: "",
+    resizeRafId: 0,
+    resetFocusTimer: null,
+    slide06Hydrated: false,
   };
 
   const dom = {
@@ -276,6 +283,33 @@
     dom.jumpBackBtn.hidden = false;
   }
 
+  function hydrateSlide06Images() {
+    if (state.slide06Hydrated) return;
+    const mod6 = document.getElementById("mod-6") || dom.modules[5];
+    if (!mod6) return;
+    const imgs = mod6.querySelectorAll("img[data-src]");
+    if (!imgs.length) {
+      state.slide06Hydrated = true;
+      return;
+    }
+    imgs.forEach((img) => {
+      const src = img.getAttribute("data-src");
+      if (src) {
+        img.setAttribute("src", src);
+        img.removeAttribute("data-src");
+      }
+    });
+    state.slide06Hydrated = true;
+  }
+
+  function scheduleRescale() {
+    if (state.resizeRafId) return;
+    state.resizeRafId = requestAnimationFrame(() => {
+      state.resizeRafId = 0;
+      rescaleDeckStage();
+    });
+  }
+
   function navigateToModule(targetIdx, { direction = "auto", recordJump = false, returnNote = "" } = {}) {
     const idx = Math.max(0, Math.min(dom.modules.length - 1, targetIdx));
     if (idx === state.currentMod) return;
@@ -307,6 +341,10 @@
     dom.hudChapter.textContent = active.dataset.title || `0${idx + 1}`;
     dom.hudLoopTag.textContent = active.dataset.loop || "";
     dom.topoNodes.forEach((n) => n.classList.toggle("is-current", Number(n.dataset.topo) === idx));
+
+    if (idx === 4 || idx === 5) {
+      hydrateSlide06Images();
+    }
 
     dom.prevBtn.disabled = idx === 0;
     dom.nextBtn.disabled = idx === dom.modules.length - 1;
@@ -372,14 +410,47 @@
   // ---------------------------------------------------------------------------
   // Live Right Panel & Slide 01/07 Sync (QR + /api/arena/stats + Admin Reset)
   // ---------------------------------------------------------------------------
+  function parseAllowedApiOrigin(override, epCfg) {
+    if (!override || !/^https?:\/\//i.test(override)) return "";
+    let parsed;
+    try {
+      parsed = new URL(override);
+    } catch (_err) {
+      return "";
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    const targetOrigin = parsed.origin;
+    const allow = new Set();
+    if (window.location.origin && window.location.origin !== "null") {
+      allow.add(window.location.origin);
+    }
+    const cfgRaw = String((epCfg && epCfg.api_origin) || "").trim();
+    if (cfgRaw) {
+      try {
+        allow.add(new URL(cfgRaw).origin);
+      } catch (_err) {
+        // Ignore malformed configured origin
+      }
+    }
+    const isLoopback =
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+    if (isLoopback || allow.has(targetOrigin)) {
+      return targetOrigin;
+    }
+    return "";
+  }
+
   function resolveApiOrigin(epCfg) {
     const params = new URLSearchParams(window.location.search);
     const override = (params.get("api") || "").trim();
     if (override === "same") {
       return "";
     }
-    if (/^https?:\/\//i.test(override)) {
-      return override.replace(/\/+$/, "");
+    const allowedOverride = parseAllowedApiOrigin(override, epCfg);
+    if (allowedOverride) {
+      return allowedOverride;
     }
     if (["localhost", "127.0.0.1", "47.122.111.202"].includes(window.location.hostname)) {
       return "";
@@ -463,28 +534,51 @@
     if (dom.qaOnline) dom.qaOnline.textContent = `${onlineCount} / ${registeredCount}`;
 
     if (entries.length > 0 || activeRooms > 0 || completedMatches > 0) {
+      const top3 = entries.slice(0, 3);
+      const commentsSig = `${activeRooms}:${completedMatches}|` + top3
+        .map((e, i) => `${i}:${e.player_id || ""}:${e.nickname || ""}:${Math.round(Number(e.score ?? 0))}`)
+        .join("|");
       dom.commentsBar.hidden = false;
-      const roomChip = `<span class="comment-chip">对局 ${activeRooms} 桌 · 完赛 ${completedMatches} 场</span>`;
-      const topChips = entries
-        .slice(0, 3)
-        .map((e, i) => `<span class="comment-chip"><strong>#${i + 1} ${escapeHtml(e.nickname || "匿名")}</strong> ${Math.round(Number(e.score ?? 0))}分</span>`)
-        .join("");
-      dom.commentsTrack.innerHTML = topChips ? `${roomChip} ${topChips}` : roomChip;
+      if (commentsSig !== state.lastCommentsSig) {
+        state.lastCommentsSig = commentsSig;
+        const roomChip = `<span class="comment-chip">对局 ${activeRooms} 桌 · 完赛 ${completedMatches} 场</span>`;
+        const topChips = top3
+          .map((e, i) => `<span class="comment-chip"><strong>#${i + 1} ${escapeHtml(e.nickname || "匿名")}</strong> ${Math.round(Number(e.score ?? 0))}分</span>`)
+          .join("");
+        dom.commentsTrack.innerHTML = topChips ? `${roomChip} ${topChips}` : roomChip;
+      }
     } else {
       dom.commentsBar.hidden = true;
-      dom.commentsTrack.innerHTML = "";
+      if (state.lastCommentsSig !== "") {
+        state.lastCommentsSig = "";
+        dom.commentsTrack.innerHTML = "";
+      }
     }
 
     if (entries.length === 0) {
       dom.boardEmpty.hidden = false;
       dom.boardList.hidden = true;
-      dom.boardList.innerHTML = "";
+      if (state.lastBoardSig !== "") {
+        state.lastBoardSig = "";
+        dom.boardList.innerHTML = "";
+      }
       state.knownRanks.clear();
       return;
     }
 
     dom.boardEmpty.hidden = true;
     dom.boardList.hidden = false;
+
+    const boardSig = entries
+      .map((entry, idx) => {
+        const rank = Number(entry.rank || idx + 1);
+        return `${rank}:${entry.player_id || ""}:${entry.nickname || ""}:${Math.round(Number(entry.score ?? 0))}:${Number(entry.wins ?? 0)}:${Number(entry.losses ?? 0)}:${Number(entry.win_streak ?? 0)}:${Number(entry.bounty_coins ?? 0)}:${entry.is_bot ? 1 : 0}:${entry.status || ""}`;
+      })
+      .join("|");
+    if (boardSig === state.lastBoardSig) {
+      return;
+    }
+    state.lastBoardSig = boardSig;
 
     const nextKnown = new Map();
     const html = entries
@@ -543,7 +637,11 @@
   }
 
   function pollLeaderboard() {
-    fetch(`${state.apiOrigin}/api/arena/stats`)
+    if (document.hidden || state.pollInFlight) return;
+    state.pollInFlight = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), POLL_TIMEOUT_MS) : null;
+    fetch(`${state.apiOrigin}/api/arena/stats`, controller ? { signal: controller.signal } : undefined)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
@@ -552,6 +650,10 @@
       .catch(() => {
         dom.pollBadge.textContent = "等待重连";
         dom.pollBadge.classList.add("is-error");
+      })
+      .finally(() => {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        state.pollInFlight = false;
       });
   }
 
@@ -560,9 +662,19 @@
       dom.resetModal.hidden = false;
       dom.resetErrorMsg.hidden = true;
       dom.adminTokenInput.value = "";
-      setTimeout(() => dom.adminTokenInput.focus(), 40);
+      if (state.resetFocusTimer !== null) {
+        clearTimeout(state.resetFocusTimer);
+      }
+      state.resetFocusTimer = setTimeout(() => {
+        state.resetFocusTimer = null;
+        if (!dom.resetModal.hidden) dom.adminTokenInput.focus();
+      }, 40);
     };
     const close = () => {
+      if (state.resetFocusTimer !== null) {
+        clearTimeout(state.resetFocusTimer);
+        state.resetFocusTimer = null;
+      }
       dom.resetModal.hidden = true;
     };
     dom.openResetBtn.addEventListener("click", open);
@@ -601,15 +713,19 @@
   }
 
   function escapeHtml(s) {
-    return String(s || "")
+    return String(s ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function initEvents() {
-    window.addEventListener("resize", rescaleDeckStage);
+    window.addEventListener("resize", scheduleRescale);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.pollTimer) pollLeaderboard();
+    });
 
     dom.prevBtn.addEventListener("click", () => navigateToModule(state.currentMod - 1, { direction: "back" }));
     dom.nextBtn.addEventListener("click", () => navigateToModule(state.currentMod + 1, { direction: "forward" }));
@@ -692,6 +808,9 @@
   dom.prevBtn.disabled = true;
   dom.nextBtn.disabled = dom.modules.length <= 1;
   dom.topoNodes.forEach((n) => n.classList.toggle("is-current", Number(n.dataset.topo) === 0));
+  if (state.currentMod === 4 || state.currentMod === 5) {
+    hydrateSlide06Images();
+  }
   updateRevealButtonLabel();
   rescaleDeckStage();
   loadEndpointsConfig().then(() => {

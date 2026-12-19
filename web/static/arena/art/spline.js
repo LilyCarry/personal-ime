@@ -10,15 +10,19 @@ function catmullRom(p0, p1, p2, p3, t) {
 }
 
 export function createTrackSpline(controlPts, sampleCount = 400) {
+  const pts = Array.isArray(controlPts) && controlPts.length >= 2
+    ? controlPts
+    : [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+  const count = Number.isFinite(sampleCount) ? Math.max(1, Math.round(sampleCount)) : 400;
   const raw = [];
-  const segs = controlPts.length - 1;
+  const segs = pts.length - 1;
   const stepsPerSeg = 60;
 
   for (let i = 0; i < segs; i++) {
-    const p0 = controlPts[Math.max(0, i - 1)];
-    const p1 = controlPts[i];
-    const p2 = controlPts[i + 1];
-    const p3 = controlPts[Math.min(segs, i + 2)];
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(segs, i + 2)];
     for (let j = 0; j < stepsPerSeg; j++) {
       const t = j / stepsPerSeg;
       raw.push({
@@ -27,7 +31,7 @@ export function createTrackSpline(controlPts, sampleCount = 400) {
       });
     }
   }
-  raw.push(controlPts[controlPts.length - 1]);
+  raw.push(pts[pts.length - 1]);
 
   const cumLen = [0];
   let total = 0;
@@ -38,8 +42,8 @@ export function createTrackSpline(controlPts, sampleCount = 400) {
 
   const samples = [];
   let cursor = 0;
-  for (let k = 0; k <= sampleCount; k++) {
-    const target = (k / sampleCount) * total;
+  for (let k = 0; k <= count; k++) {
+    const target = (k / count) * total;
     while (cursor < cumLen.length - 2 && cumLen[cursor + 1] < target) {
       cursor++;
     }
@@ -47,7 +51,7 @@ export function createTrackSpline(controlPts, sampleCount = 400) {
     const u = (target - cumLen[cursor]) / span;
     const x = raw[cursor].x + (raw[cursor + 1].x - raw[cursor].x) * u;
     const y = raw[cursor].y + (raw[cursor + 1].y - raw[cursor].y) * u;
-    samples.push({ x, y, s: k / sampleCount, tx: 1, ty: 0, angle: 0 });
+    samples.push({ x, y, s: k / count, tx: 1, ty: 0, angle: 0 });
   }
 
   for (let k = 0; k < samples.length; k++) {
@@ -62,7 +66,8 @@ export function createTrackSpline(controlPts, sampleCount = 400) {
   }
 
   function sampleAt(s) {
-    const clamped = Math.max(0, Math.min(1, s));
+    const safeS = Number.isFinite(s) ? s : 0;
+    const clamped = Math.max(0, Math.min(1, safeS));
     const idxF = clamped * (samples.length - 1);
     const i0 = Math.floor(idxF);
     const i1 = Math.min(samples.length - 1, i0 + 1);

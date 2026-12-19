@@ -8,7 +8,7 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=10" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=12" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
@@ -153,7 +153,7 @@
       </div>
     </section>
 
-    <!-- 4. 20秒 1v1 对战视图 -->
+    <!-- 4. 60秒 1v1 对战视图 -->
     <section class="view-screen view-match" id="view-match" aria-label="对战舞台">
       <header class="match-hud">
         <div class="match-hud-top">
@@ -213,6 +213,7 @@
           <div class="slot-dock" id="draft-slot-dock"></div>
           <div class="countdown-track"><div id="draft-countdown-fill"></div></div>
         </div>
+        <div class="draft-starter-sub is-hidden" id="draft-starter-sub"></div>
         <div class="card-arena" id="draft-card-arena">
           <div class="pick-backdrop" id="draft-pick-backdrop"></div>
           <canvas id="draft-ray-canvas"></canvas>
@@ -230,7 +231,7 @@
           <div class="mini-kb" id="draft-mini-kb"></div>
           <div class="draft-bottom-actions">
             <span class="draft-status-text" id="draft-status-text">防误触锁 350ms...</span>
-            <button type="button" class="ghost-btn compact" id="btn-draft-skip">跳过(+15分)</button>
+            <button type="button" class="ghost-btn compact" id="btn-draft-skip">跳过(+20分)</button>
           </div>
         </div>
       </div>
@@ -241,26 +242,32 @@
       </div>
     </section>
 
-    <!-- 弹窗 A：首次进入 3 键交互微引导 -->
-    <div class="modal-backdrop is-hidden" id="modal-guide" role="dialog" aria-modal="true" aria-label="新手试敲引导">
+    <!-- 弹窗 A：2 步新手引导（试敲 3 键 -> 首抽 3 选 1） -->
+    <div class="modal-backdrop is-hidden" id="modal-guide" role="dialog" aria-modal="true" aria-label="新手引导">
       <div class="modal-sheet guide-sheet">
-        <div class="modal-head">
-          <span class="pill-badge">10 秒上手 · 厚德大道追逐战</span>
+        <div class="modal-head guide-modal-head">
+          <div class="guide-head-left">
+            <span class="pill-badge" id="guide-step-badge">新手引导 · 第 1 / 2 步</span>
+            <div class="guide-stepper" aria-hidden="true">
+              <span class="guide-seg is-active" id="guide-seg-1"></span>
+              <span class="guide-seg" id="guide-seg-2"></span>
+            </div>
+          </div>
           <button type="button" class="mini-nav-btn" id="btn-guide-skip">跳过</button>
         </div>
 
         <div class="guide-rules-row">
           <div class="guide-rule-chip">
-            <strong>1. 20秒追逃</strong>
-            <span>敲对推进；警察撞上即抓，小偷撑住即逃</span>
+            <strong>60秒 · 80米冲线</strong>
+            <span>警察追上即抓；小偷必须冲过黑白终点线才算逃脱</span>
           </div>
           <div class="guide-rule-chip">
-            <strong>2. 四色照敲</strong>
-            <span>橙当前、绿邻键免误触、蓝框预告下下步</span>
+            <strong>橙绿蓝三色键</strong>
+            <span>橙当前、绿邻键容错、蓝预告下键；小偷错键会慌张卡顿</span>
           </div>
           <div class="guide-rule-chip">
-            <strong>3. 肉鸽整活</strong>
-            <span>赛后3D抽卡，解锁邻键扩展或丢香蕉皮</span>
+            <strong>连击整活 & 商城</strong>
+            <span>8连击开主动技，赛后3D抽卡，金币买大喇叭/挂悬赏</span>
           </div>
         </div>
 
@@ -273,9 +280,11 @@
             <div class="mini-runner is-police" id="guide-police-icon">警</div>
             <div class="mini-runner is-thief" id="guide-thief-icon">匪</div>
             <div class="mini-track-line"></div>
+            <div class="guide-finish-line" aria-hidden="true"></div>
           </div>
           <div class="guide-prompt" id="guide-prompt">请点按下方高亮橙键：<strong id="guide-target-letter">P</strong></div>
           <div class="guide-keys" id="guide-keys"></div>
+          <button type="button" class="primary-cta compact guide-done-btn is-hidden" id="btn-guide-enter-lobby">进入大厅起名</button>
         </div>
       </div>
     </div>
@@ -294,7 +303,7 @@
             <span class="challenger-stats" id="challenger-stats">当前第 2 名 · 3 连胜</span>
           </div>
         </div>
-        <p class="challenge-desc" id="challenge-desc">已在观战席排队等待向你发起 20 秒厚德大道 1v1 踢馆</p>
+        <p class="challenge-desc" id="challenge-desc">已在观战席排队等待向你发起 60 秒厚德大道 1v1 踢馆</p>
         <div class="challenge-bar"><div id="challenge-bar-fill"></div></div>
         <div class="challenge-actions" id="challenge-actions">
           <button type="button" class="primary-cta compact" id="btn-accept-challenge">立刻接战</button>
@@ -318,7 +327,7 @@
         <div class="shop-section">
           <div class="shop-sec-title">全服大喇叭（20 金币 · 全场置顶播报）</div>
           <div class="shop-inline-row">
-            <input id="shop-megaphone-input" type="text" maxlength="28" placeholder="输入喊话内容（最多28字）" />
+            <input id="shop-megaphone-input" type="text" maxlength="36" placeholder="输入喊话内容（最多36字）" />
             <button type="button" class="shop-buy-btn" id="btn-send-megaphone">发射 20</button>
           </div>
         </div>
@@ -339,6 +348,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=19"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=21"></script>
 </body>
 </html>

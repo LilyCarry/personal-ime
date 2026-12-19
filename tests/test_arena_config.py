@@ -129,6 +129,12 @@ def test_arena_drop_rates_and_rubber_banding() -> None:
         total = sum(pool["tier_probs"][t] for t in VALID_TIERS)
         assert total == 100, f"Pool {pool_name} base tier_probs must sum to 100"
 
+    assert "starter" in pools
+    starter = pools["starter"]
+    assert starter["choices"] == 3
+    assert sum(starter["tier_probs"][t] for t in VALID_TIERS) == 100
+    assert starter["tier_probs"]["SSR"] <= 5
+
     # Base + every individual and combined rubber-banding delta must never go negative or collapse to 0
     scenarios = [
         [],

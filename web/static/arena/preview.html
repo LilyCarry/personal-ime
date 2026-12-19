@@ -633,9 +633,9 @@
   </div>
 
   <script type="module">
-    import { createTrackRenderer } from './art/track_renderer.js?v=6';
-    import { cardSvgIcon } from './art/props.js';
-    import { createCardVfxEngine } from './art/card_vfx.js?v=2';
+    import { createTrackRenderer } from './art/track_renderer.js?v=7';
+    import { cardSvgIcon } from './art/props.js?v=2';
+    import { createCardVfxEngine } from './art/card_vfx.js?v=3';
     import { computeEffectiveRates, rollDraft } from './logic/draft_roller.js';
 
     const KB_ROWS = [
@@ -655,7 +655,7 @@
       loadJson('./config/cards.json?v=2'),
       loadJson('./config/drop_rates.json'),
       loadJson('./config/map_houde.json?v=2'),
-      loadJson('./config/theme.json?v=3')
+      loadJson('./config/theme.json?v=4')
     ]);
 
     const cardById = Object.fromEntries(cardsCfg.cards.map((c) => [c.id, c]));

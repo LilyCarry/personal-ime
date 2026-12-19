@@ -13,6 +13,14 @@ from web.server.app import create_app
 from web.server.arena_hub import ArenaHub, roll_draft
 
 
+def _charge_player(ws, hits: int = 8, start_seq: int = 100) -> dict:
+    last_ack: dict = {}
+    for idx in range(hits):
+        ws.send_json({"type": "input", "key": "a", "hit": True, "word_done": False, "seq": start_seq + idx})
+        last_ack = _recv_until_type(ws, {"ack"})
+    return last_ack
+
+
 def _recv_until_type(ws, target_types: set[str], max_reads: int = 12) -> dict:
     for _ in range(max_reads):
         msg = ws.receive_json()
@@ -98,6 +106,8 @@ def test_arena_ws_two_player_spectator_and_screen(tmp_path: Path) -> None:
             q_evt = _recv_until_type(ws_c, {"challenge_queued"})
             assert q_evt["position"] == 1
 
+            ack_charge = _charge_player(ws_b, 8, start_seq=50)
+            assert ack_charge["charge"] == 8
             ws_b.send_json({"type": "cast_active", "card_id": "banana_peel"})
             chaos_a = _recv_until_type(ws_a, {"chaos_event"})
             chaos_c = _recv_until_type(ws_c, {"chaos_event"})
@@ -262,6 +272,7 @@ def test_arena_shop_megaphone_bounty_buff_and_card_buy(tmp_path: Path, monkeypat
             m_t = _recv_until_type(ws_target, {"match_found"})
             assert m_t["has_first_shield"] is True
 
+            _charge_player(ws_buyer, 8, start_seq=10)
             ws_buyer.send_json({"type": "cast_active", "card_id": "banana_peel"})
             ch_b = _recv_until_type(ws_buyer, {"chaos_event"})
             ch_t = _recv_until_type(ws_target, {"chaos_event"})
@@ -334,7 +345,8 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             _recv_until_type(ws_b, {"match_found"})
             assert m_a["active_stock"] == 2
 
-            # Casting ALWAYS consumes 1 stock (2 -> 1)
+            # Casting ALWAYS consumes 1 stock (2 -> 1) after charging 8 hits
+            _charge_player(ws_a, 8, start_seq=1)
             ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ch1 = _recv_until_type(ws_a, {"chaos_event"})
             assert ch1["caster_active_card"] == "faulty_key"
@@ -349,15 +361,17 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             # End match, pick faulty_key in draft -> increments stock from 1 to 2
             ws_b.send_json({"type": "quit_match"})
             _recv_until_type(ws_a, {"match_end"})
-            _recv_until_type(ws_b, {"match_end"})
+            end_b1 = _recv_until_type(ws_b, {"match_end"})
+            assert "draft_options" not in end_b1
+            stk_a = app.state.arena_hub.players["p_stk_a"]
+            stk_a.status = "drafting"
+            stk_a.pending_draft = [{"id": "faulty_key", "tier": "S", "slot_type": "active"}]
             ws_a.send_json({"type": "draft_pick", "card_id": "faulty_key"})
             dc = _recv_until_type(ws_a, {"draft_confirmed"})
             assert dc["active_card"] == "faulty_key"
             assert dc["active_stock"] == 2
 
-            # Match 2 -> cast consumes 1 stock (2 -> 1)
-            ws_b.send_json({"type": "draft_pick", "card_id": "skip"})
-            _recv_until_type(ws_b, {"draft_confirmed"})
+            # Match 2 -> forfeiter ws_b is already idle; winner ws_a can challenge again
             ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
             _recv_until_type(ws_b, {"incoming_challenge"})
             ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_stk_a"})
@@ -365,6 +379,7 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             _recv_until_type(ws_b, {"match_found"})
             assert m2_a["active_stock"] == 2
 
+            _charge_player(ws_a, 8, start_seq=20)
             ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ch2 = _recv_until_type(ws_a, {"chaos_event"})
             assert ch2["caster_active_card"] == "faulty_key"
@@ -373,11 +388,10 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             # Match 3 -> final cast brings stock to 0 and clears active_card to None
             ws_b.send_json({"type": "quit_match"})
             _recv_until_type(ws_a, {"match_end"})
-            _recv_until_type(ws_b, {"match_end"})
+            end_b2 = _recv_until_type(ws_b, {"match_end"})
+            assert "draft_options" not in end_b2
             ws_a.send_json({"type": "draft_pick", "card_id": "skip"})
             _recv_until_type(ws_a, {"draft_confirmed"})
-            ws_b.send_json({"type": "draft_pick", "card_id": "skip"})
-            _recv_until_type(ws_b, {"draft_confirmed"})
 
             ws_a.send_json({"type": "challenge", "target_id": "p_stk_b"})
             _recv_until_type(ws_b, {"incoming_challenge"})
@@ -386,6 +400,7 @@ def test_arena_active_stockpile_shop_draft_and_cast(tmp_path: Path, monkeypatch)
             _recv_until_type(ws_b, {"match_found"})
             assert m3_a["active_stock"] == 1
 
+            _charge_player(ws_a, 8, start_seq=40)
             ws_a.send_json({"type": "cast_active", "card_id": "faulty_key"})
             ch3 = _recv_until_type(ws_a, {"chaos_event"})
             assert ch3["caster_active_stock"] == 0
@@ -471,12 +486,17 @@ def test_arena_active_tier_merge_downgrade_and_reject(tmp_path: Path, monkeypatc
             assert r3["active_stock"] == 3
 
             # 4. Same-tier draft_pick merge -> stock 4
+            tier_sess = app.state.arena_hub.players["p_tier"]
+            tier_sess.status = "drafting"
+            tier_sess.pending_draft = [{"id": "faulty_key", "tier": "S", "slot_type": "active"}]
             ws.send_json({"type": "draft_pick", "card_id": "faulty_key", "active_mode": "merge"})
             d1 = _recv_until_type(ws, {"draft_confirmed"})
             assert d1["active_card"] == "banana_peel"
             assert d1["active_stock"] == 4
 
             # 5. Higher-tier draft_pick downgrade-merge -> stock 5 (max)
+            tier_sess.status = "drafting"
+            tier_sess.pending_draft = [{"id": "shared_fever", "tier": "SSR", "slot_type": "active"}]
             ws.send_json({"type": "draft_pick", "card_id": "shared_fever", "active_mode": "merge"})
             d2 = _recv_until_type(ws, {"draft_confirmed"})
             assert d2["active_card"] == "banana_peel"
@@ -508,6 +528,8 @@ def test_arena_active_tier_merge_downgrade_and_reject(tmp_path: Path, monkeypatc
                 assert r_rej["active_stock"] == 1
 
             # 9. Draft lower-tier with forged active_mode="merge" cannot increment SSR stock -> replaces cleanly
+            tier_sess.status = "drafting"
+            tier_sess.pending_draft = [{"id": "dialect_drop", "tier": "SS", "slot_type": "active"}]
             ws.send_json({"type": "draft_pick", "card_id": "dialect_drop", "active_mode": "merge"})
             d_low = _recv_until_type(ws, {"draft_confirmed"})
             assert d_low["active_card"] == "dialect_drop"
@@ -782,7 +804,12 @@ def test_arena_reconnect_teardown_race_keeps_new_ws_and_writer() -> None:
 
         pid2 = await hub.handle_message(
             "conn_r2",
-            json.dumps({"type": "join", "player_id": "p_race", "nickname": "Racer"}),
+            json.dumps({
+                "type": "join",
+                "player_id": "p_race",
+                "nickname": "Racer",
+                "session_token": session.session_token,
+            }),
         )
         assert pid2 == "p_race"
         assert session.ws is ws2
@@ -905,8 +932,402 @@ def test_arena_joined_in_room_flag_idle_and_reconnect(tmp_path: Path) -> None:
             _recv_until_type(ws_b, {"match_found"})
 
             with client.websocket_connect("/ws/arena") as ws_a2:
-                ws_a2.send_json({"type": "join", "player_id": "p_ir_a", "nickname": "PlayerA"})
+                ws_a2.send_json({
+                    "type": "join",
+                    "player_id": "p_ir_a",
+                    "nickname": "PlayerA",
+                    "session_token": j_a["session_token"],
+                })
                 j_a2 = _recv_until_type(ws_a2, {"joined"})
                 assert j_a2["in_room"] is True
                 sync_a2 = _recv_until_type(ws_a2, {"room_sync"})
                 assert sync_a2["room_id"] == m_a["room_id"]
+                for key in (
+                    "police_debuff",
+                    "thief_debuff",
+                    "shared_fever",
+                    "police_shield",
+                    "thief_shield",
+                    "miss_lock_sec",
+                    "opponent_is_ghost",
+                    "police_words",
+                    "thief_words",
+                    "server_ts",
+                ):
+                    assert key in sync_a2
+
+
+def test_arena_forged_draft_pick_and_merge_full_guard(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "draft_guard.db")
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws:
+            ws.send_json({"type": "join", "player_id": "p_dg", "nickname": "DraftGuard"})
+            _recv_until_type(ws, {"joined"})
+
+            # Unprompted draft_pick while idle is rejected without changing score
+            ws.send_json({"type": "draft_pick", "card_id": "skip"})
+            err1 = _recv_until_type(ws, {"error"})
+            assert err1["code"] == "invalid_draft"
+            sess = app.state.arena_hub.players["p_dg"]
+            assert sess.score == 100
+
+            # Forged card_id not in pending_draft is rejected and preserves pending_draft
+            sess.status = "drafting"
+            sess.pending_draft = [{"id": "zone_left", "tier": "A", "slot_type": "passive"}]
+            ws.send_json({"type": "draft_pick", "card_id": "blackout_caps"})
+            err2 = _recv_until_type(ws, {"error"})
+            assert err2["code"] == "invalid_draft"
+            assert sess.status == "drafting"
+            assert sess.pending_draft[0]["id"] == "zone_left"
+
+            # Merge hitting 5/5 stack returns error WITHOUT clearing pending_draft
+            sess.active_card = "banana_peel"
+            sess.active_stock = 5
+            sess.pending_draft = [{"id": "banana_peel", "tier": "S", "slot_type": "active"}]
+            ws.send_json({"type": "draft_pick", "card_id": "banana_peel", "active_mode": "merge"})
+            err3 = _recv_until_type(ws, {"error"})
+            assert err3["code"] == "active_stock_full"
+            assert sess.status == "drafting"
+            assert sess.pending_draft is not None
+            assert sess.active_stock == 5
+
+
+def test_arena_join_bot_impersonation_and_hijack_blocked(tmp_path: Path) -> None:
+    from web.server.arena_hub import PlayerSession
+
+    class _FakeWs:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+            self.closed = False
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed = True
+
+    async def _run() -> None:
+        hub = ArenaHub(moderation_dir=tmp_path)
+        bots = hub.create_bots(nickname="GuardBot", count=1)
+        bot_id = bots[0]["bot_id"]
+
+        victim_ws = _FakeWs()
+        victim = PlayerSession(player_id="p_victim", nickname="Victim", ws=victim_ws)  # type: ignore[arg-type]
+        hub.players["p_victim"] = victim
+        hub._start_writer(victim)
+
+        # 1. Bot impersonation blocked
+        ws_att1 = _FakeWs()
+        s1 = PlayerSession(player_id="conn_att1", ws=ws_att1)  # type: ignore[arg-type]
+        hub.players["conn_att1"] = s1
+        hub._start_writer(s1)
+        pid1 = await hub.handle_message(
+            "conn_att1",
+            json.dumps({"type": "join", "player_id": bot_id, "nickname": "Spoofer"}),
+        )
+        assert pid1 == "conn_att1"
+        assert hub.players[bot_id].is_bot is True
+        await asyncio.sleep(0.02)
+        err_codes1 = [m.get("code") for m in ws_att1.sent if m.get("type") == "error"]
+        assert "invalid_player_id" in err_codes1
+
+        # 2. Wrong session_token hijack blocked without closing victim_ws
+        ws_att2 = _FakeWs()
+        s2 = PlayerSession(player_id="conn_att2", ws=ws_att2)  # type: ignore[arg-type]
+        hub.players["conn_att2"] = s2
+        hub._start_writer(s2)
+        pid2 = await hub.handle_message(
+            "conn_att2",
+            json.dumps({
+                "type": "join",
+                "player_id": "p_victim",
+                "nickname": "Hijacker",
+                "session_token": "wrong_token",
+            }),
+        )
+        assert pid2 == "conn_att2"
+        assert victim.ws is victim_ws
+        assert victim_ws.closed is False
+        await asyncio.sleep(0.02)
+        err_codes2 = [m.get("code") for m in ws_att2.sent if m.get("type") == "error"]
+        assert "session_token_mismatch" in err_codes2
+        await hub.stop()
+
+    asyncio.run(_run())
+
+
+def test_arena_accept_challenge_verification_and_queue_hygiene(tmp_path: Path, monkeypatch) -> None:
+    import web.server.arena_hub as arena_hub_mod
+
+    clock = {"t": 500.0}
+    monkeypatch.setattr(arena_hub_mod.time, "monotonic", lambda: clock["t"])
+
+    app = create_app(db_path=tmp_path / "chal_guard.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+            client.websocket_connect("/ws/arena") as ws_c,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_ca", "nickname": "Alpha"})
+            _recv_until_type(ws_a, {"joined"})
+            ws_b.send_json({"type": "join", "player_id": "p_cb", "nickname": "Beta"})
+            _recv_until_type(ws_b, {"joined"})
+            ws_c.send_json({"type": "join", "player_id": "p_cc", "nickname": "Gamma"})
+            _recv_until_type(ws_c, {"joined"})
+
+            # Unprompted accept_challenge without pending challenge fails
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_ca"})
+            ce1 = _recv_until_type(ws_b, {"challenge_error"})
+            assert ce1["type"] == "challenge_error"
+
+            # Expired pending challenge fails
+            ws_a.send_json({"type": "challenge", "target_id": "p_cb"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            clock["t"] += 25.0
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_ca"})
+            ce2 = _recv_until_type(ws_b, {"challenge_error"})
+            assert ce2["type"] == "challenge_error"
+
+            # Valid challenge starts room; cancel_queue_challenge removes challenger
+            ws_a.send_json({"type": "challenge", "target_id": "p_cb"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_ca"})
+            m_a = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+            rid = m_a["room_id"]
+
+            # Participant cannot queue_challenge on own room
+            ws_a.send_json({"type": "queue_challenge", "room_id": rid})
+            ce3 = _recv_until_type(ws_a, {"challenge_error"})
+            assert ce3["type"] == "challenge_error"
+
+            # Spectator queues & cancels challenge cleanly
+            ws_c.send_json({"type": "spectate", "room_id": rid})
+            _recv_until_type(ws_c, {"spectate_joined"})
+            ws_c.send_json({"type": "queue_challenge", "room_id": rid})
+            _recv_until_type(ws_c, {"challenge_queued"})
+            ws_c.send_json({"type": "cancel_queue_challenge", "room_id": rid})
+            cq = _recv_until_type(ws_c, {"challenge_queue_cancelled"})
+            assert cq["room_id"] == rid
+            assert "p_cc" not in app.state.arena_hub.rooms[rid].challenger_queue
+
+
+def test_arena_reliable_vs_droppable_queue_and_active_win_checks() -> None:
+    from web.server.arena_hub import MatchRoom, PlayerSession
+
+    class _CaptureWs:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+        async def close(self, code: int = 1000) -> None:
+            pass
+
+    async def _run() -> None:
+        hub = ArenaHub()
+        ws = _CaptureWs()
+        sess = PlayerSession(player_id="p_q", nickname="QueueTest", ws=ws)  # type: ignore[arg-type]
+        hub.players["p_q"] = sess
+        hub._start_writer(sess)
+
+        # Enqueue reliable + 25 droppable frames BEFORE yielding to writer loop
+        hub._enqueue(sess, '{"type":"match_end","id":1}', droppable=False)
+        for i in range(25):
+            hub._enqueue(sess, json.dumps({"type": "room_tick", "seq": i}), droppable=True)
+        hub._enqueue(sess, '{"type":"chaos_event","id":2}', droppable=False)
+
+        await asyncio.sleep(0.05)
+        types = [m["type"] for m in ws.sent]
+        assert types[0] == "match_end"
+        assert types[1] == "chaos_event"
+        assert len(sess.reliable_queue) == 0
+        assert len(sess.droppable_queue) == 0
+        assert hub.dropped_frames == 9  # 25 - 16 droppable capacity
+        await hub.stop()
+
+    asyncio.run(_run())
+
+    # banana_peel knockback never pushes thief forward; ai_instant_word triggers immediate catch
+    hub2 = ArenaHub()
+    p = PlayerSession(player_id="p_k1", nickname="Cop")
+    t = PlayerSession(player_id="p_k2", nickname="Rob")
+    hub2.players["p_k1"] = p
+    hub2.players["p_k2"] = t
+    room = MatchRoom(
+        room_id="r_kb",
+        police_id="p_k1",
+        thief_id="p_k2",
+        police_name="Cop",
+        thief_name="Rob",
+        police_pos=10.0,
+        thief_pos=10.05,
+        track_length=80.0,
+    )
+    hub2.rooms[room.room_id] = room
+    hub2._apply_active_card(room, caster_session=p, is_police=True, card_id="banana_peel", now=10.0)
+    assert room.thief_pos == 10.05
+
+    hub2._apply_active_card(room, caster_session=p, is_police=True, card_id="ai_instant_word", now=11.0)
+    assert hub2._check_room_win_after_move(room, 11.0) is True
+    assert room.finished is True
+    assert room.winner_role == "police"
+    assert room.police_pos <= room.thief_pos
+    assert room.room_id not in hub2.rooms
+
+
+def test_arena_ws_oversize_frame_closed(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "oversize.db")
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws:
+            ws.send_text("x" * 5000)
+            closed_code = None
+            try:
+                ws.receive_text()
+            except Exception as exc:
+                closed_code = getattr(exc, "code", 1009)
+            assert closed_code == 1009
+
+
+def test_arena_starter_draft_once_and_pick(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "starter_draft.db")
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws:
+            ws.send_json({"type": "join", "player_id": "p_starter", "nickname": "Newbie"})
+            joined = _recv_until_type(ws, {"joined"})
+            assert joined["starter_draft_claimed"] is False
+
+            ws.send_json({"type": "claim_starter_draft"})
+            ready = _recv_until_type(ws, {"starter_draft_ready"})
+            opts = ready["draft_options"]
+            assert ready["draft_sec"] == 20
+            assert len(opts) == 3
+            assert len({c["id"] for c in opts}) == 3
+
+            # Second claim rejected
+            ws.send_json({"type": "claim_starter_draft"})
+            err = _recv_until_type(ws, {"error"})
+            assert err["code"] == "starter_already_claimed"
+
+            # Equip first rolled option via draft_pick
+            picked = opts[0]
+            ws.send_json({"type": "draft_pick", "card_id": picked["id"]})
+            conf = _recv_until_type(ws, {"draft_confirmed"})
+            if picked["slot_type"] == "active":
+                assert conf["active_card"] == picked["id"]
+                assert conf["active_stock"] == 1
+            else:
+                assert conf["passives"].get(picked["id"]) == 1
+
+            sess = app.state.arena_hub.players["p_starter"]
+            assert sess.status == "idle"
+            assert sess.starter_draft_claimed is True
+
+            # Admin reset clears starter_draft_claimed
+            app.state.arena_hub.reset_arena_leaderboard(keep_bots=True)
+            assert sess.starter_draft_claimed is False
+
+
+def test_arena_cast_active_requires_charge_or_full_charge_buff(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "charge_gate.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_chg_a", "nickname": "ChargerA", "role_pref": "police"})
+            _recv_until_type(ws_a, {"joined"})
+            ws_b.send_json({"type": "join", "player_id": "p_chg_b", "nickname": "ChargerB", "role_pref": "thief"})
+            _recv_until_type(ws_b, {"joined"})
+
+            client.patch(
+                "/api/arena/admin/players/p_chg_a",
+                headers={"X-Admin-Token": "test-secret"},
+                json={"coins": 200},
+            )
+            ws_a.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            _recv_until_type(ws_a, {"shop_result"})
+
+            ws_a.send_json({"type": "challenge", "target_id": "p_chg_b"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_chg_a"})
+            _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+
+            # Uncharged cast at t=0 is rejected
+            ws_a.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            err0 = _recv_until_type(ws_a, {"error"})
+            assert err0["code"] == "charge_not_ready"
+            assert err0["charge"] == 0
+            assert err0["active_card"] == "banana_peel"
+            assert err0["active_stock"] == 1
+
+            # 7 hits still insufficient
+            ack7 = _charge_player(ws_a, 7, start_seq=1)
+            assert ack7["charge"] == 7
+            ws_a.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            err7 = _recv_until_type(ws_a, {"error"})
+            assert err7["code"] == "charge_not_ready"
+            assert err7["charge"] == 7
+
+            # 8th hit unlocks cast
+            ack8 = _charge_player(ws_a, 1, start_seq=8)
+            assert ack8["charge"] == 8
+            ws_a.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            ch = _recv_until_type(ws_a, {"chaos_event"})
+            assert ch["card_id"] == "banana_peel"
+            assert ch["caster_active_stock"] == 0
+
+            # End match, equip banana_peel + full_charge buff -> cast works immediately at t=0
+            ws_b.send_json({"type": "quit_match"})
+            _recv_until_type(ws_a, {"match_end"})
+            _recv_until_type(ws_b, {"match_end"})
+            ws_a.send_json({"type": "draft_pick", "card_id": "skip"})
+            _recv_until_type(ws_a, {"draft_confirmed"})
+
+            ws_a.send_json({"type": "shop_buy", "item_id": "buy_banana_peel"})
+            _recv_until_type(ws_a, {"shop_result"})
+            ws_a.send_json({"type": "shop_buy", "item_id": "buff_full_charge"})
+            _recv_until_type(ws_a, {"shop_result"})
+
+            ws_a.send_json({"type": "challenge", "target_id": "p_chg_b"})
+            _recv_until_type(ws_b, {"incoming_challenge"})
+            ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_chg_a"})
+            m2 = _recv_until_type(ws_a, {"match_found"})
+            _recv_until_type(ws_b, {"match_found"})
+            assert m2["start_full_charge"] is True
+
+            ws_a.send_json({"type": "cast_active", "card_id": "banana_peel"})
+            ch2 = _recv_until_type(ws_a, {"chaos_event"})
+            assert ch2["card_id"] == "banana_peel"
+            assert ch2["caster_active_stock"] == 0
+
+
+def test_arena_identity_validation_and_unsolicited_decline_ignored(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "identity_guard.db")
+    with TestClient(app) as client:
+        for bad_pid in ("bot_fake", "ghost_p1", "conn_spoof", "x" * 50, "bad name!"):
+            with client.websocket_connect("/ws/arena") as ws:
+                ws.send_json({"type": "join", "player_id": bad_pid, "nickname": "Tester"})
+                joined = _recv_until_type(ws, {"joined"})
+                assert joined["player_id"].startswith("conn_")
+                err = _recv_until_type(ws, {"error"})
+                assert err["code"] == "invalid_player_id"
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_dec_a", "nickname": "DecA"})
+            _recv_until_type(ws_a, {"joined"})
+            ws_b.send_json({"type": "join", "player_id": "p_dec_b", "nickname": "DecB"})
+            _recv_until_type(ws_b, {"joined"})
+
+            # Unsolicited decline_challenge must NOT notify p_dec_a
+            ws_b.send_json({"type": "decline_challenge", "challenger_id": "p_dec_a"})
+            ws_a.send_json({"type": "ping", "client_ts": 77.0})
+            msg = _recv_until_type(ws_a, {"pong", "challenge_declined"})
+            assert msg["type"] == "pong"

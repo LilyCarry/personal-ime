@@ -12,7 +12,6 @@
     "curbSide": "#A8A29E",
     "centerLine": "#FEF08A",
     "policeBlue": "#1D4ED8",
-    "policeLight": "#60A5FA",
     "gold": "#FACC15",
     "thiefOrange": "#FF5A1F",
     "thiefStripe": "#F8FAFC",
@@ -170,8 +169,6 @@
     "rare_flight_ms": 720,
     "slam_ratio": 0.9,
     "spin_degrees": 900,
-    "anti_misclick_ms": 350,
-    "auto_pick_sec": 6,
     "pick_fly_delay_ms": 140
   }
 }

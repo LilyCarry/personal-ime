@@ -7,6 +7,13 @@ const DEFAULT_SHAKE = {
 
 const DOCK_SHAKE_PX = { A: 2.5, S: 3.5, SS: 4.8, SSR: 6.0 };
 const MAX_PARTICLES = 240;
+const MAX_RINGS = 32;
+const MAX_BEAMS = 16;
+const MAX_FLARES = 24;
+const MAX_FLASHES = 8;
+const MAX_SPEED_LINES = 8;
+const MAX_VORTEX_STREAKS = 64;
+const MAX_SHAKES = 12;
 const MAX_SHAKE_PX = 22;
 const MAX_SHAKE_ROT = 2.2;
 
@@ -15,7 +22,13 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   const rayCtx = rayCanvas ? rayCanvas.getContext('2d') : null;
   const tierStyles = themeConfig.card_tiers || {};
   const timings = themeConfig.vfx_timings || {};
-  const shakeTarget = stageEl || arenaEl || null;
+  const cardGridEl = arenaEl && typeof arenaEl.querySelector === 'function'
+    ? arenaEl.querySelector('#draft-card-grid, .card-grid')
+    : null;
+  const safeArenaFallback = arenaEl && !(cardGridEl && typeof arenaEl.contains === 'function' && arenaEl.contains(cardGridEl))
+    ? arenaEl
+    : null;
+  const shakeTarget = stageEl || safeArenaFallback || null;
 
   let particles = [];
   let rings = [];
@@ -25,6 +38,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   let speedLines = [];
   let vortexStreaks = [];
   let shakes = [];
+  let effectTimers = [];
 
   let pickProjection = null;
   let emberAccum = 0;
@@ -39,13 +53,50 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   let lastStepAt = 0;
   let lastFallbackAt = 0;
 
+  function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  function pushCapped(arr, item, max) {
+    if (arr.length >= max) {
+      arr.shift();
+    }
+    arr.push(item);
+  }
+
+  function registerEffectTimer(fn, ms) {
+    const id = setTimeout(() => {
+      const idx = effectTimers.indexOf(id);
+      if (idx >= 0) effectTimers.splice(idx, 1);
+      fn();
+    }, ms);
+    effectTimers.push(id);
+    return id;
+  }
+
+  function clearEffectTimers() {
+    for (let i = 0; i < effectTimers.length; i++) {
+      clearTimeout(effectTimers[i]);
+    }
+    effectTimers = [];
+  }
+
   function hexToRgba(hex, alpha) {
-    const clean = String(hex || '#FFFFFF').replace('#', '');
-    if (clean.length !== 6) return `rgba(255,255,255,${alpha})`;
+    const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    let clean = String(hex || '#FFFFFF').trim().replace('#', '');
+    if (clean.length === 3) {
+      clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+    }
+    if (clean.length !== 6) return `rgba(255,255,255,${safeAlpha.toFixed(3)})`;
     const r = parseInt(clean.slice(0, 2), 16);
     const g = parseInt(clean.slice(2, 4), 16);
     const b = parseInt(clean.slice(4, 6), 16);
-    return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+      return `rgba(255,255,255,${safeAlpha.toFixed(3)})`;
+    }
+    return `rgba(${r},${g},${b},${safeAlpha.toFixed(3)})`;
   }
 
   function getTierStyle(tier) {
@@ -142,8 +193,8 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       clearShakeTransform();
       return;
     }
-    // Only drive shake here if stepParticles is not actively ticking every frame
-    if (now - lastStepAt > 32) {
+    // Only drive shake here if stepParticles is not actively ticking (>50ms avoids 30fps double-step)
+    if (now - lastStepAt > 50) {
       const dt = Math.min(0.05, Math.max(0.001, (now - (lastFallbackAt || now)) / 1000));
       updateShake(dt);
     }
@@ -157,14 +208,14 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
 
   function ensureShakeDriver() {
     if (!shakeRafId && shakes.length > 0 && typeof requestAnimationFrame === 'function') {
-      lastFallbackAt = performance.now();
+      lastFallbackAt = nowMs();
       shakeRafId = requestAnimationFrame(runFallbackShakeRaf);
     }
   }
 
   function triggerShake({ px = 0, rotDeg = 0, durationMs = 140, kickX = 0, kickY = 0 }) {
     if (!shakeTarget || durationMs <= 0 || (px <= 0 && rotDeg <= 0)) return;
-    shakes.push({
+    pushCapped(shakes, {
       px,
       rotDeg,
       kickX,
@@ -174,27 +225,37 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       phaseX: Math.random() * Math.PI * 2,
       phaseY: Math.random() * Math.PI * 2,
       phaseRot: Math.random() * Math.PI * 2
-    });
+    }, MAX_SHAKES);
     shakeTarget.style.willChange = 'transform';
     ensureShakeDriver();
   }
 
   function resize() {
-    const rect = stageEl.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    fxCssW = Math.max(1, stageEl.clientWidth || rect.width);
-    fxCssH = Math.max(1, stageEl.clientHeight || rect.height);
-    fxCanvas.width = Math.max(1, Math.round(fxCssW * dpr));
-    fxCanvas.height = Math.max(1, Math.round(fxCssH * dpr));
-    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    if (stageEl) {
+      const rect = stageEl.getBoundingClientRect();
+      const nextW = stageEl.clientWidth || rect.width;
+      const nextH = stageEl.clientHeight || rect.height;
+      if (nextW >= 1 && nextH >= 1) {
+        fxCssW = nextW;
+        fxCssH = nextH;
+        fxCanvas.width = Math.max(1, Math.round(fxCssW * dpr));
+        fxCanvas.height = Math.max(1, Math.round(fxCssH * dpr));
+        fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
 
-    if (rayCanvas && rayCtx) {
+    if (rayCanvas && rayCtx && arenaEl) {
       const aRect = arenaEl.getBoundingClientRect();
-      rayCssW = Math.max(1, arenaEl.clientWidth || aRect.width);
-      rayCssH = Math.max(1, arenaEl.clientHeight || aRect.height);
-      rayCanvas.width = Math.max(1, Math.round(rayCssW * dpr));
-      rayCanvas.height = Math.max(1, Math.round(rayCssH * dpr));
-      rayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const nextAW = arenaEl.clientWidth || aRect.width;
+      const nextAH = arenaEl.clientHeight || aRect.height;
+      if (nextAW >= 1 && nextAH >= 1) {
+        rayCssW = nextAW;
+        rayCssH = nextAH;
+        rayCanvas.width = Math.max(1, Math.round(rayCssW * dpr));
+        rayCanvas.height = Math.max(1, Math.round(rayCssH * dpr));
+        rayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
     }
   }
 
@@ -208,6 +269,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
 
   function resetEffects() {
     vfxGen += 1;
+    clearEffectTimers();
     particles = [];
     rings = [];
     beams = [];
@@ -218,7 +280,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     shakes = [];
     clearShakeTransform();
     clearPickProjection();
-    fxCtx.clearRect(0, 0, Math.max(fxCssW, fxCanvas.width), Math.max(fxCssH, fxCanvas.height));
+    fxCtx.clearRect(0, 0, fxCssW, fxCssH);
   }
 
   function spawnBurstAtPoint(cx, cy, colors, count, options = {}) {
@@ -275,7 +337,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const duration = tier === 'SSR' ? 0.17 : 0.14;
     for (let i = 0; i < count; i++) {
       const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.28;
-      vortexStreaks.push({
+      pushCapped(vortexStreaks, {
         cx,
         cy,
         ang,
@@ -285,9 +347,9 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         width: tier === 'SSR' ? (2.2 + Math.random() * 1.4) : 1.8,
         life: 0,
         maxLife: duration
-      });
+      }, MAX_VORTEX_STREAKS);
     }
-    flares.push({
+    pushCapped(flares, {
       x: cx,
       y: cy,
       color: colors[0],
@@ -295,7 +357,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       life: 0,
       maxLife: duration,
       implode: true
-    });
+    }, MAX_FLARES);
   }
 
   function spawnSpeedLines(cx, cy, tier, colors, durationSec) {
@@ -312,30 +374,30 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         color: tier === 'SSR' ? colors[i % colors.length] : (i % 3 === 0 ? '#FFFFFF' : colors[0])
       });
     }
-    speedLines.push({
+    pushCapped(speedLines, {
       cx,
       cy,
       lines,
       life: 0,
       maxLife: durationSec
-    });
+    }, MAX_SPEED_LINES);
   }
 
   function spawnScreenFlash(tier, colors, durationSec, peakAlpha) {
-    flashes.push({
+    pushCapped(flashes, {
       tier,
       colors,
       peakAlpha,
       life: 0,
       maxLife: durationSec,
       huePhase: Math.random() * 360
-    });
+    }, MAX_FLASHES);
   }
 
   function spawnSlamRings(cx, cy, tier, style) {
     const colors = style.beamColors || ['#FFFFFF'];
     const baseR = style.slamMaxR || 48;
-    rings.push({
+    pushCapped(rings, {
       x: cx,
       y: cy,
       color: colors[0],
@@ -344,9 +406,9 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       life: 0,
       maxLife: tier === 'SSR' ? 0.42 : 0.36,
       chromatic: tier === 'SSR'
-    });
+    }, MAX_RINGS);
     if (tier === 'S' || tier === 'SS' || tier === 'SSR') {
-      rings.push({
+      pushCapped(rings, {
         x: cx,
         y: cy,
         color: colors[1 % colors.length],
@@ -356,7 +418,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         life: 0,
         maxLife: tier === 'SSR' ? 0.46 : 0.38,
         chromatic: false
-      });
+      }, MAX_RINGS);
     }
   }
 
@@ -367,7 +429,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const isSS = tier === 'SS';
     const angle = Math.atan2(ty - vy, tx - vx);
 
-    flares.push({
+    pushCapped(flares, {
       x: vx,
       y: vy,
       ang: angle,
@@ -377,9 +439,9 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       life: 0,
       maxLife: isSSR ? 0.36 : 0.28,
       directional: true
-    });
+    }, MAX_FLARES);
 
-    rings.push({
+    pushCapped(rings, {
       x: vx,
       y: vy,
       color: colors[0],
@@ -388,9 +450,9 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       life: 0,
       maxLife: 0.42,
       chromatic: isSSR
-    });
+    }, MAX_RINGS);
 
-    beams.push({
+    pushCapped(beams, {
       x0: vx,
       y0: vy,
       x1: tx,
@@ -399,7 +461,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       width: isSSR ? 14 : (isSS ? 11.5 : 9),
       life: 0,
       maxLife: 0.42
-    });
+    }, MAX_BEAMS);
 
     spawnBurstAtPoint(vx, vy, colors, isSSR ? 16 : (isSS ? 12 : 8), {
       includeComets: true,
@@ -613,7 +675,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
 
     const ringCount = Math.max(1, cfg.ringCount || 1);
     for (let i = 0; i < ringCount; i++) {
-      rings.push({
+      pushCapped(rings, {
         x: fxCx,
         y: fxCy,
         color: colors[i % colors.length],
@@ -623,7 +685,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         life: 0,
         maxLife: 0.46 + i * 0.08,
         chromatic: tier === 'SSR' && i === 0
-      });
+      }, MAX_RINGS);
     }
 
     const isRare = tier === 'SS' || tier === 'SSR';
@@ -650,14 +712,14 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const flyDelay = timings.pick_fly_delay_ms || 140;
     const myGen = vfxGen;
 
-    setTimeout(() => {
-      if (myGen === vfxGen) {
-        spawnBurstAtElement(cardEl, style.beamColors, 22, {
-          includeComets: true,
-          includeStars: tier !== 'A',
-          isPrismatic: tier === 'SSR'
-        });
-      }
+    registerEffectTimer(() => {
+      if (myGen !== vfxGen) return;
+
+      spawnBurstAtElement(cardEl, style.beamColors, 22, {
+        includeComets: true,
+        includeStars: tier !== 'A',
+        isPrismatic: tier === 'SSR'
+      });
 
       const flyer = document.createElement('div');
       flyer.className = 'arena-card-flyer';
@@ -681,39 +743,39 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
           fill: 'forwards'
         });
         anim.onfinish = () => flyer.remove();
+        anim.oncancel = () => flyer.remove();
       } else {
         flyer.remove();
       }
 
       // Beat 4: Dock Snap micro-recoil + radial spark burst at target slot
-      setTimeout(() => {
-        if (myGen === vfxGen) {
-          const slotPt = getElementCenterInStage(targetSlotEl);
-          const dockPx = DOCK_SHAKE_PX[tier] || 2.5;
-          triggerShake({
-            px: dockPx,
-            rotDeg: dockPx * 0.08,
-            durationMs: tier === 'SSR' ? 160 : 120,
-            kickX: 0.25,
-            kickY: -0.75
-          });
-          rings.push({
-            x: slotPt.x,
-            y: slotPt.y,
-            color: style.beamColors[0],
-            maxR: tier === 'SSR' ? 40 : 28,
-            lineW: 3,
-            life: 0,
-            maxLife: 0.28,
-            chromatic: tier === 'SSR'
-          });
-          spawnBurstAtPoint(slotPt.x, slotPt.y, style.beamColors, tier === 'SSR' ? 18 : 12, {
-            includeComets: true,
-            includeStars: tier !== 'A',
-            isPrismatic: tier === 'SSR',
-            speedScale: 0.85
-          });
-        }
+      registerEffectTimer(() => {
+        if (myGen !== vfxGen) return;
+        const slotPt = getElementCenterInStage(targetSlotEl);
+        const dockPx = DOCK_SHAKE_PX[tier] || 2.5;
+        triggerShake({
+          px: dockPx,
+          rotDeg: dockPx * 0.08,
+          durationMs: tier === 'SSR' ? 160 : 120,
+          kickX: 0.25,
+          kickY: -0.75
+        });
+        pushCapped(rings, {
+          x: slotPt.x,
+          y: slotPt.y,
+          color: style.beamColors[0],
+          maxR: tier === 'SSR' ? 40 : 28,
+          lineW: 3,
+          life: 0,
+          maxLife: 0.28,
+          chromatic: tier === 'SSR'
+        }, MAX_RINGS);
+        spawnBurstAtPoint(slotPt.x, slotPt.y, style.beamColors, tier === 'SSR' ? 18 : 12, {
+          includeComets: true,
+          includeStars: tier !== 'A',
+          isPrismatic: tier === 'SSR',
+          speedScale: 0.85
+        });
         if (onLand) onLand();
       }, 320);
     }, flyDelay);
@@ -795,11 +857,11 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
 
     // Glowing ground landing oval beneath picked card
     const groundY = Math.min(h - 6, proj.cy + proj.cardH * 0.48);
-    const ovalRx = Math.max(proj.cardW * 0.72, pillarW * 0.78) * (0.94 + 0.14 * burstEnv);
+    const ovalRx = Math.max(1, Math.max(proj.cardW * 0.72, pillarW * 0.78) * (0.94 + 0.14 * burstEnv));
     const ovalRy = Math.max(10, ovalRx * 0.24);
     ctx.save();
     ctx.translate(proj.cx, groundY);
-    ctx.scale(1, ovalRy / ovalRx);
+    ctx.scale(1, ovalRy / Math.max(1, ovalRx));
     const og = ctx.createRadialGradient(0, 0, 2, 0, 0, ovalRx);
     og.addColorStop(0, hexToRgba('#FFFFFF', Math.min(0.88, rayAlpha * 0.9)));
     og.addColorStop(0.45, hexToRgba(proj.colors[0], rayAlpha * 0.65));
@@ -1222,17 +1284,18 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   }
 
   function stepParticles(dt) {
-    lastStepAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    updateShake(dt);
+    const safeDt = Number.isFinite(dt) ? Math.min(0.05, Math.max(0, dt)) : 0.016;
+    lastStepAt = nowMs();
+    updateShake(safeDt);
 
-    fxCtx.clearRect(0, 0, Math.max(fxCssW, fxCanvas.width), Math.max(fxCssH, fxCanvas.height));
-    drawPickProjection(dt);
-    drawFlashes(dt);
-    drawSpeedLines(dt);
-    drawFlaresAndVortex(dt);
-    drawRings(dt);
-    drawBeams(dt);
-    drawParticles(dt);
+    fxCtx.clearRect(0, 0, fxCssW, fxCssH);
+    drawPickProjection(safeDt);
+    drawFlashes(safeDt);
+    drawSpeedLines(safeDt);
+    drawFlaresAndVortex(safeDt);
+    drawRings(safeDt);
+    drawBeams(safeDt);
+    drawParticles(safeDt);
   }
 
   return {

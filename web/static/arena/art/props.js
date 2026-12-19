@@ -78,36 +78,40 @@ export function drawPropBadgeIcon(c, type, x, y, timeSec, palette) {
   c.restore();
 }
 
+function wrapSvgIcon(body) {
+  return `<svg viewBox="0 0 36 36" width="32" height="32">${body}</svg>`;
+}
+
 export function cardSvgIcon(iconId) {
   const s = 'stroke="#18181B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
-  switch (iconId) {
+  const normalizedId = iconId === 'zone_right' ? 'zone_left' : iconId;
+  switch (normalizedId) {
     case 'zone_left':
-    case 'zone_right':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="4" y="8" width="12" height="12" rx="2" fill="#4ADE80" ${s}/><rect x="20" y="8" width="12" height="12" rx="2" fill="#FF5A1F" ${s}/><rect x="12" y="18" width="12" height="12" rx="2" fill="#4ADE80" ${s}/></svg>`;
+      return wrapSvgIcon(`<rect x="4" y="8" width="12" height="12" rx="2" fill="#4ADE80" ${s}/><rect x="20" y="8" width="12" height="12" rx="2" fill="#FF5A1F" ${s}/><rect x="12" y="18" width="12" height="12" rx="2" fill="#4ADE80" ${s}/>`);
     case 'zone_vowels':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><circle cx="18" cy="18" r="11" fill="#86EFAC" ${s}/><text x="18" y="22" text-anchor="middle" font-size="12" font-weight="800" fill="#18181B">AEI</text></svg>`;
+      return wrapSvgIcon(`<circle cx="18" cy="18" r="11" fill="#86EFAC" ${s}/><text x="18" y="22" text-anchor="middle" font-size="12" font-weight="800" fill="#18181B">AEI</text>`);
     case 'fuzzy_pinyin':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><circle cx="13" cy="18" r="8" fill="#60A5FA" ${s}/><circle cx="23" cy="18" r="8" fill="#93C5FD" fill-opacity="0.85" ${s}/></svg>`;
+      return wrapSvgIcon(`<circle cx="13" cy="18" r="8" fill="#60A5FA" ${s}/><circle cx="23" cy="18" r="8" fill="#93C5FD" fill-opacity="0.85" ${s}/>`);
     case 'debounce_shield':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><path d="M18 5l11 4v8c0 7-4.5 11.5-11 14-6.5-2.5-11-7-11-14V9l11-4z" fill="#93C5FD" ${s}/><path d="M13 18l3 3 7-7" fill="none" ${s}/></svg>`;
+      return wrapSvgIcon(`<path d="M18 5l11 4v8c0 7-4.5 11.5-11 14-6.5-2.5-11-7-11-14V9l11-4z" fill="#93C5FD" ${s}/><path d="M13 18l3 3 7-7" fill="none" ${s}/>`);
     case 'forgive_vowel':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="5" y="7" width="26" height="22" rx="5" fill="#A7F3D0" ${s}/><path d="M12 18l4 4 8-8" fill="none" ${s}/></svg>`;
+      return wrapSvgIcon(`<rect x="5" y="7" width="26" height="22" rx="5" fill="#A7F3D0" ${s}/><path d="M12 18l4 4 8-8" fill="none" ${s}/>`);
     case 'auto_complete':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="4" y="12" width="28" height="12" rx="6" fill="#FFFFFF" ${s}/><rect x="6" y="14" width="18" height="8" rx="4" fill="#4ADE80"/><path d="M25 8l4 10-4 10" fill="none" ${s}/></svg>`;
+      return wrapSvgIcon(`<rect x="4" y="12" width="28" height="12" rx="6" fill="#FFFFFF" ${s}/><rect x="6" y="14" width="18" height="8" rx="4" fill="#4ADE80"/><path d="M25 8l4 10-4 10" fill="none" ${s}/>`);
     case 'banana_peel':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><path d="M18 8c5 7 9 13 13 15-5 2-9 0-13-3-4 4-8 6-13 4 4-4 8-9 13-16z" fill="#FACC15" ${s}/><rect x="16" y="5" width="4" height="4" fill="#78350F" ${s}/></svg>`;
+      return wrapSvgIcon(`<path d="M18 8c5 7 9 13 13 15-5 2-9 0-13-3-4 4-8 6-13 4 4-4 8-9 13-16z" fill="#FACC15" ${s}/><rect x="16" y="5" width="4" height="4" fill="#78350F" ${s}/>`);
     case 'faulty_key':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="6" y="7" width="24" height="22" rx="5" fill="#FEE2E2" ${s}/><text x="18" y="22" text-anchor="middle" font-size="12" font-weight="900" fill="#EF4444">x2</text></svg>`;
+      return wrapSvgIcon(`<rect x="6" y="7" width="24" height="22" rx="5" fill="#FEE2E2" ${s}/><text x="18" y="22" text-anchor="middle" font-size="12" font-weight="900" fill="#EF4444">x2</text>`);
     case 'key_swap':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="4" y="7" width="12" height="14" rx="3" fill="#E9D5FF" ${s}/><rect x="20" y="15" width="12" height="14" rx="3" fill="#C084FC" ${s}/><path d="M18 10h8m0 0l-3-3m3 3l-3 3M18 26h-8m0 0l3-3m-3 3l3 3" fill="none" ${s}/></svg>`;
+      return wrapSvgIcon(`<rect x="4" y="7" width="12" height="14" rx="3" fill="#E9D5FF" ${s}/><rect x="20" y="15" width="12" height="14" rx="3" fill="#C084FC" ${s}/><path d="M18 10h8m0 0l-3-3m3 3l-3 3M18 26h-8m0 0l3-3m-3 3l3 3" fill="none" ${s}/>`);
     case 'dialect_drop':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="5" y="10" width="26" height="18" rx="4" fill="#DDD6FE" ${s}/><path d="M12 19h12M18 14v10" fill="none" ${s}/></svg>`;
+      return wrapSvgIcon(`<rect x="5" y="10" width="26" height="18" rx="4" fill="#DDD6FE" ${s}/><path d="M12 19h12M18 14v10" fill="none" ${s}/>`);
     case 'ai_instant_word':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><path d="M20 4L9 20h8l-2 12 12-16h-8l1-12z" fill="#FACC15" ${s}/></svg>`;
+      return wrapSvgIcon(`<path d="M20 4L9 20h8l-2 12 12-16h-8l1-12z" fill="#FACC15" ${s}/>`);
     case 'blackout_caps':
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><rect x="5" y="7" width="26" height="22" rx="5" fill="#18181B" ${s}/><path d="M12 14h12M14 20h8" stroke="#71717A" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="11" r="3" fill="#FACC15"/></svg>`;
+      return wrapSvgIcon(`<rect x="5" y="7" width="26" height="22" rx="5" fill="#18181B" ${s}/><path d="M12 14h12M14 20h8" stroke="#71717A" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="11" r="3" fill="#FACC15"/>`);
     case 'shared_fever':
     default:
-      return `<svg viewBox="0 0 36 36" width="32" height="32"><polygon points="18,4 22,13 32,14 24,21 26,31 18,26 10,31 12,21 4,14 14,13" fill="#FACC15" ${s}/></svg>`;
+      return wrapSvgIcon(`<polygon points="18,4 22,13 32,14 24,21 26,31 18,26 10,31 12,21 4,14 14,13" fill="#FACC15" ${s}/>`);
   }
 }

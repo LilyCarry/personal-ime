@@ -1,7 +1,6 @@
-import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=3';
-import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=6';
-import { cardSvgIcon } from '/static/arena/art/props.js';
-import { createCardVfxEngine } from '/static/arena/art/card_vfx.js?v=2';
+import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=4';
+import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=7';
+import { cardSvgIcon } from '/static/arena/art/props.js?v=2';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
@@ -41,36 +40,19 @@ const ZONES = {
 const FALLBACK_WORD_BANK = [
   { hanzi: '厚德大道', syllables: ['hou', 'de', 'da', 'dao'] },
   { hanzi: '十分丝滑', syllables: ['shi', 'fen', 'si', 'hua'] },
-  { hanzi: '警察抓小偷', syllables: ['jing', 'cha', 'zhua', 'xiao', 'tou'] },
-  { hanzi: '非常方便', syllables: ['fei', 'chang', 'fang', 'bian'] },
-  { hanzi: '图书馆自习', syllables: ['tu', 'shu', 'guan', 'zi', 'xi'] },
-  { hanzi: '早八起不来', syllables: ['zao', 'ba', 'qi', 'bu', 'lai'] },
-  { hanzi: '眉湖吹风', syllables: ['mei', 'hu', 'chui', 'feng'] },
-  { hanzi: '键盘着火', syllables: ['jian', 'pan', 'zhao', 'huo'] },
-  { hanzi: '智能纠错', syllables: ['zhi', 'neng', 'jiu', 'cuo'] },
-  { hanzi: '快跑别回头', syllables: ['kuai', 'pao', 'bie', 'hui', 'tou'] }
+  { hanzi: '警察抓小偷', syllables: ['jing', 'cha', 'zhua', 'xiao', 'tou'] }
 ];
 
 const FALLBACK_CHAOS_BANK = [
   { hanzi: '黑化肥发灰会挥发', syllables: ['hei', 'hua', 'fei', 'fa', 'hui', 'hui', 'hui', 'fa'] },
   { hanzi: '红鲤鱼与绿鲤鱼与驴', syllables: ['hong', 'li', 'yu', 'yu', 'lv', 'li', 'yu', 'yu', 'lv'] },
-  { hanzi: '扁担长板凳宽', syllables: ['bian', 'dan', 'chang', 'ban', 'deng', 'kuan'] },
-  { hanzi: '四是四十是十', syllables: ['si', 'shi', 'si', 'shi', 'shi', 'shi'] },
-  { hanzi: '八百标兵奔北坡', syllables: ['ba', 'bai', 'biao', 'bing', 'ben', 'bei', 'po'] },
-  { hanzi: '刘奶奶找牛奶奶', syllables: ['liu', 'nai', 'nai', 'zhao', 'niu', 'nai', 'nai'] }
+  { hanzi: '四是四十是十', syllables: ['si', 'shi', 'si', 'shi', 'shi', 'shi'] }
 ];
 
 const FALLBACK_CHAOS_CHUNKS = [
   ['撞', 'zhuang'],
   ['窗', 'chuang'],
-  ['霜', 'shuang'],
-  ['虐', 'nve'],
-  ['略', 'lve'],
-  ['窘', 'jiong'],
-  ['穷', 'qiong'],
-  ['熊', 'xiong'],
-  ['蹿', 'cuan'],
-  ['攥', 'zuan']
+  ['霜', 'shuang']
 ];
 
 function buildShuffledIndices(len) {
@@ -102,10 +84,16 @@ function pickFaultyRedKey(excludeKey) {
 const GUIDE_SEQUENCE = ['p', 'a', 'o'];
 const GUIDE_KEYS = ['p', 'a', 'o', 's', 'd'];
 
-async function loadJson(path) {
-  const res = await fetch(path);
-  if (!res.ok) throw new Error('Failed to load ' + path);
-  return res.json();
+async function loadJson(path, timeoutMs = 6000) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(path, controller ? { signal: controller.signal } : undefined);
+    if (!res.ok) throw new Error('Failed to load ' + path);
+    return await res.json();
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
 }
 
 function makePlayerId() {
@@ -115,6 +103,7 @@ function makePlayerId() {
 function defaultProfile() {
   return {
     playerId: makePlayerId(),
+    sessionToken: '',
     nickname: '',
     rolePref: 'auto',
     wins: 0,
@@ -139,11 +128,14 @@ function loadProfile() {
     if (!raw) return defaultProfile();
     const parsed = JSON.parse(raw);
     const base = defaultProfile();
+    const rawPassives = Array.isArray(parsed.slots?.passives) ? parsed.slots.passives.slice(0, 4) : [];
+    while (rawPassives.length < 4) rawPassives.push(null);
     return {
       ...base,
       ...parsed,
+      sessionToken: typeof parsed.sessionToken === 'string' ? parsed.sessionToken : '',
       slots: {
-        passives: Array.isArray(parsed.slots?.passives) ? parsed.slots.passives.slice(0, 4) : [null, null, null, null],
+        passives: rawPassives,
         active: parsed.slots?.active && Number(parsed.slots.active.stock ?? 1) > 0
           ? { id: parsed.slots.active.id, lv: 1, stock: Math.max(1, Number(parsed.slots.active.stock ?? 1)) }
           : null
@@ -183,7 +175,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function clamp(v, lo, hi) {
@@ -196,15 +189,47 @@ function metersToS(meters, trackLen, finishS = 0.94) {
   return 0.08 + ratio * Math.max(0.1, finishS - 0.08);
 }
 
+function parseAllowedApiOrigin(override, epCfg) {
+  if (!override || !/^https?:\/\//i.test(override)) return '';
+  let parsed;
+  try {
+    parsed = new URL(override);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  const targetOrigin = parsed.origin;
+  const allow = new Set();
+  if (location.origin && location.origin !== 'null') {
+    allow.add(location.origin);
+  }
+  const cfgRaw = String(epCfg?.api_origin || '').trim();
+  if (cfgRaw) {
+    try {
+      allow.add(new URL(cfgRaw).origin);
+    } catch {
+      // Ignore malformed configured origin
+    }
+  }
+  const isLoopback =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (isLoopback || allow.has(targetOrigin)) {
+    return targetOrigin;
+  }
+  return '';
+}
+
 function resolveEndpoints(epCfg) {
   const params = new URLSearchParams(location.search);
   const override = (params.get('api') || '').trim();
   if (override === 'same') {
     return { apiOrigin: '', wsOrigin: '' };
   }
-  if (/^https?:\/\//i.test(override)) {
-    const cleanApi = override.replace(/\/+$/, '');
-    return { apiOrigin: cleanApi, wsOrigin: cleanApi.replace(/^http/i, 'ws') };
+  const allowedOverride = parseAllowedApiOrigin(override, epCfg);
+  if (allowedOverride) {
+    return { apiOrigin: allowedOverride, wsOrigin: allowedOverride.replace(/^http/i, 'ws') };
   }
   if (['localhost', '127.0.0.1', '47.122.111.202'].includes(location.hostname)) {
     return { apiOrigin: '', wsOrigin: '' };
@@ -219,28 +244,34 @@ function resolveEndpoints(epCfg) {
   const epCfg = await loadJson('/static/arena/config/endpoints.json?v=1').catch(() => ({}));
   const { apiOrigin, wsOrigin } = resolveEndpoints(epCfg);
 
-  const [publicCfgRes, mapCfg, themeCfg, wordBankCfg] = await Promise.all([
+  const [publicCfgRes, mapCfg, themeCfg] = await Promise.all([
     loadJson(`${apiOrigin}/api/arena/public-config`).catch(async () => {
       const [rules, cardsObj] = await Promise.all([
         loadJson('/static/arena/config/rules.json?v=3'),
         loadJson('/static/arena/config/cards.json?v=2')
       ]);
-      return { rules, cards: cardsObj.cards };
+      return { rules, cards: cardsObj.cards, shop: [] };
     }),
     loadJson('/static/arena/config/map_houde.json?v=2'),
-    loadJson('/static/arena/config/theme.json?v=3'),
-    loadJson('/static/arena/config/word_bank.json?v=1').catch(() => ({}))
+    loadJson('/static/arena/config/theme.json?v=4')
   ]);
 
-  const normalWordBank = Array.isArray(wordBankCfg?.normal) && wordBankCfg.normal.length
-    ? wordBankCfg.normal
-    : FALLBACK_WORD_BANK;
-  const chaosWordBank = Array.isArray(wordBankCfg?.chaos) && wordBankCfg.chaos.length
-    ? wordBankCfg.chaos
-    : FALLBACK_CHAOS_BANK;
-  const chaosChunks = Array.isArray(wordBankCfg?.chaos_chunks) && wordBankCfg.chaos_chunks.length
-    ? wordBankCfg.chaos_chunks
-    : FALLBACK_CHAOS_CHUNKS;
+  let normalWordBank = FALLBACK_WORD_BANK;
+  let chaosWordBank = FALLBACK_CHAOS_BANK;
+  let chaosChunks = FALLBACK_CHAOS_CHUNKS;
+  let wordBankPromise = null;
+  function ensureWordBankLoaded() {
+    if (!wordBankPromise) {
+      wordBankPromise = loadJson('/static/arena/config/word_bank.json?v=1')
+        .then((wb) => {
+          if (Array.isArray(wb?.normal) && wb.normal.length) normalWordBank = wb.normal;
+          if (Array.isArray(wb?.chaos) && wb.chaos.length) chaosWordBank = wb.chaos;
+          if (Array.isArray(wb?.chaos_chunks) && wb.chaos_chunks.length) chaosChunks = wb.chaos_chunks;
+        })
+        .catch(() => {});
+    }
+    return wordBankPromise;
+  }
 
   function buildChaosWord() {
     if (Math.random() < 0.75) {
@@ -257,10 +288,36 @@ function resolveEndpoints(epCfg) {
     return { hanzi, syllables };
   }
 
-  const rulesCfg = publicCfgRes.rules;
-  const cardsList = Array.isArray(publicCfgRes.cards) ? publicCfgRes.cards : [];
-  const shopCatalog = Array.isArray(publicCfgRes.shop) ? publicCfgRes.shop : [];
-  const cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
+  let rulesCfg = publicCfgRes.rules;
+  let cardsList = Array.isArray(publicCfgRes.cards) ? publicCfgRes.cards : [];
+  let shopCatalog = Array.isArray(publicCfgRes.shop) ? publicCfgRes.shop : [];
+  let cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
+  let publicConfigRefetchInFlight = false;
+  function refetchPublicConfigIfNeeded() {
+    if (shopCatalog.length > 0 || publicConfigRefetchInFlight) return;
+    publicConfigRefetchInFlight = true;
+    loadJson(`${apiOrigin}/api/arena/public-config`)
+      .then((cfg) => {
+        if (cfg?.rules) rulesCfg = cfg.rules;
+        if (Array.isArray(cfg?.cards) && cfg.cards.length) {
+          cardsList = cfg.cards;
+          cardById = Object.fromEntries(cardsList.map((c) => [c.id, c]));
+        }
+        if (Array.isArray(cfg?.shop) && cfg.shop.length) {
+          shopCatalog = cfg.shop;
+          shopCardEls.clear();
+          if (modalShop && !modalShop.classList.contains('is-hidden')) {
+            updateShopModalState();
+          }
+        }
+        if (typeof renderLobbyDeck === 'function') renderLobbyDeck();
+        if (typeof updateSkipButtonLabel === 'function') updateSkipButtonLabel();
+      })
+      .catch(() => {})
+      .finally(() => {
+        publicConfigRefetchInFlight = false;
+      });
+  }
   function getCardTierRank(cardOrId) {
     const card = typeof cardOrId === 'string' ? cardById[cardOrId] : cardOrId;
     return TIER_RANK[String(card?.tier || 'A').toUpperCase()] || 1;
@@ -346,6 +403,7 @@ function resolveEndpoints(epCfg) {
 
   // Draft DOM
   const draftStage = document.getElementById('draft-stage');
+  const draftStarterSub = document.getElementById('draft-starter-sub');
   const draftCardArena = document.getElementById('draft-card-arena');
   const draftPickBackdrop = document.getElementById('draft-pick-backdrop');
   const draftCardGrid = document.getElementById('draft-card-grid');
@@ -360,12 +418,17 @@ function resolveEndpoints(epCfg) {
   const btnDraftActiveReplace = document.getElementById('btn-draft-active-replace');
   const btnDraftActiveCancel = document.getElementById('btn-draft-active-cancel');
   const btnDraftSkip = document.getElementById('btn-draft-skip');
+  const draftAfterActions = document.getElementById('draft-after-actions');
   const btnDraftRematch = document.getElementById('btn-draft-rematch');
   const btnDraftLobby = document.getElementById('btn-draft-lobby');
 
   // Modals DOM
   const modalGuide = document.getElementById('modal-guide');
+  const guideStepBadge = document.getElementById('guide-step-badge');
+  const guideSeg1 = document.getElementById('guide-seg-1');
+  const guideSeg2 = document.getElementById('guide-seg-2');
   const btnGuideSkip = document.getElementById('btn-guide-skip');
+  const btnGuideEnterLobby = document.getElementById('btn-guide-enter-lobby');
   const guideProgress = document.getElementById('guide-progress');
   const guidePoliceIcon = document.getElementById('guide-police-icon');
   const guideThiefIcon = document.getElementById('guide-thief-icon');
@@ -401,14 +464,41 @@ function resolveEndpoints(epCfg) {
     themeConfig: themeCfg
   });
 
-  // 3D Draft VFX Engine
-  const draftVfx = createCardVfxEngine({
-    stageEl: draftStage,
-    arenaEl: draftCardArena,
-    fxCanvas: document.getElementById('draft-fx-canvas'),
-    rayCanvas: document.getElementById('draft-ray-canvas'),
-    themeConfig: themeCfg
-  });
+  // 3D Draft VFX Engine (lazy-loaded on match_found / draft entry)
+  let draftVfx = null;
+  let draftVfxPromise = null;
+  function ensureDraftVfx() {
+    if (draftVfx) return Promise.resolve(draftVfx);
+    if (!draftVfxPromise) {
+      draftVfxPromise = import('/static/arena/art/card_vfx.js?v=3')
+        .then((mod) => {
+          const factory = mod.createCardVfxEngine || mod.createCardVfx;
+          draftVfx = factory({
+            stageEl: draftStage,
+            arenaEl: draftCardArena,
+            fxCanvas: document.getElementById('draft-fx-canvas'),
+            rayCanvas: document.getElementById('draft-ray-canvas'),
+            themeConfig: themeCfg
+          });
+          if (currentView === 'draft') draftVfx.resize();
+          return draftVfx;
+        })
+        .catch(() => {
+          draftVfxPromise = null;
+          return null;
+        });
+    }
+    return draftVfxPromise;
+  }
+
+  let lastSyncToastAt = 0;
+  function notifySyncReconnectToast(nowMs = performance.now()) {
+    matchToast.textContent = '网络同步中，正在重连...';
+    if ((nowMs - lastSyncToastAt) >= 2500) {
+      lastSyncToastAt = nowMs;
+      showToast('网络同步中，正在重连...');
+    }
+  }
 
   let currentView = 'lobby';
   let transientTimers = [];
@@ -512,7 +602,7 @@ function resolveEndpoints(epCfg) {
       if (currentView === 'lobby') lobbyRenderer.resize();
       if (currentView === 'spectate') spectateRenderer.resize();
       if (currentView === 'match') matchRenderer.resize(158);
-      if (currentView === 'draft') draftVfx.resize();
+      if (currentView === 'draft' && draftVfx) draftVfx.resize();
     });
   }
 
@@ -596,6 +686,7 @@ function resolveEndpoints(epCfg) {
     return sendWs({
       type: 'join',
       player_id: profile.playerId,
+      session_token: profile.sessionToken || '',
       nickname: (profile.nickname || '').trim(),
       role_pref: profile.rolePref || 'auto'
     });
@@ -619,6 +710,7 @@ function resolveEndpoints(epCfg) {
       wsState.reconnectAttempt = 0;
       updateWsBadges();
       sendJoin();
+      refetchPublicConfigIfNeeded();
     });
 
     ws.addEventListener('message', (ev) => {
@@ -660,20 +752,95 @@ function resolveEndpoints(epCfg) {
   });
 
   // ------------------------------------------------------------------
-  // 首次进入 3 键交互微引导
+  // 2 步新手引导（Step 1: 3 键试敲 -> Step 2: 服务端新手首抽 3 选 1）
   // ------------------------------------------------------------------
+  let serverStarterClaimed = false;
+  let awaitingStarterDraft = false;
   let guideStep = 0;
+  let guideCloseTimer = null;
+
+  function hasAnyCards() {
+    const hasPassive = profile.slots.passives.some((s) => Boolean(s && s.id));
+    const hasActive = Boolean(
+      profile.slots.active && profile.slots.active.id && Number(profile.slots.active.stock ?? 0) > 0
+    );
+    return hasPassive || hasActive;
+  }
+
+  function focusNicknameIfEmpty() {
+    if (!nicknameInput || nicknameInput.value.trim()) return;
+    requestAnimationFrame(() => {
+      if (currentView === 'lobby' && (!modalGuide || modalGuide.classList.contains('is-hidden'))) {
+        nicknameInput.focus();
+      }
+    });
+  }
+
+  function clearGuideCloseTimer() {
+    if (guideCloseTimer) {
+      clearTimeout(guideCloseTimer);
+      guideCloseTimer = null;
+    }
+  }
+
+  function updateGuideHeader(stepNum) {
+    if (guideStepBadge) {
+      guideStepBadge.textContent = stepNum >= 2 ? '新手引导 · 第 2 / 2 步' : '新手引导 · 第 1 / 2 步';
+    }
+    if (guideSeg1) {
+      guideSeg1.classList.toggle('is-active', stepNum === 1);
+      guideSeg1.classList.toggle('is-done', stepNum >= 2);
+    }
+    if (guideSeg2) {
+      guideSeg2.classList.toggle('is-active', stepNum >= 2);
+      guideSeg2.classList.remove('is-done');
+    }
+  }
+
+  function handleGuideKey(rawKey) {
+    if (guideStep >= GUIDE_SEQUENCE.length) return;
+    const k = String(rawKey || '').toLowerCase();
+    const curKey = GUIDE_SEQUENCE[guideStep] || '';
+    const ok = k === curKey || (curKey === 'a' && k === 's');
+    if (!ok) return;
+    vibrateHit();
+    guideStep += 1;
+    renderGuideStep();
+    if (guideStep >= GUIDE_SEQUENCE.length) {
+      markGuideDone();
+      const canClaimStarter = !serverStarterClaimed && wsState.connected && !hasAnyCards();
+      clearGuideCloseTimer();
+      if (canClaimStarter) {
+        awaitingStarterDraft = true;
+        updateGuideHeader(2);
+        guidePrompt.innerHTML = '<strong>手感就绪！正在开启开局首抽 3 选 1...</strong>';
+        if (btnGuideEnterLobby) btnGuideEnterLobby.classList.add('is-hidden');
+        guideCloseTimer = setTimeout(() => {
+          guideCloseTimer = null;
+          modalGuide.classList.add('is-hidden');
+          sendWs({ type: 'claim_starter_draft' });
+        }, 380);
+      } else {
+        awaitingStarterDraft = false;
+        guidePrompt.innerHTML = '<strong>手感就绪，进大厅起名开追！</strong>';
+        if (btnGuideEnterLobby) btnGuideEnterLobby.classList.remove('is-hidden');
+      }
+    }
+  }
+
   function renderGuideStep() {
     const finished = guideStep >= GUIDE_SEQUENCE.length;
     guideProgress.textContent = `${Math.min(guideStep, 3)} / 3`;
-    guidePoliceIcon.style.left = `${16 + guideStep * 18}%`;
-    guideThiefIcon.style.left = `${76 + guideStep * 2}%`;
+    guidePoliceIcon.style.left = `${16 + Math.min(guideStep, 3) * 18}%`;
+    guideThiefIcon.style.left = `${72 + Math.min(guideStep, 3) * 4}%`;
 
     const curKey = GUIDE_SEQUENCE[guideStep] || '';
     const nextKey = GUIDE_SEQUENCE[guideStep + 1] || '';
 
     if (finished) {
       guidePrompt.innerHTML = '<strong>手感就绪，进大厅起名开追！</strong>';
+    } else if (curKey === 'a') {
+      guidePrompt.innerHTML = '请点按橙键 <strong id="guide-target-letter">A</strong>（绿键 S 也可容错推进）';
     } else {
       guidePrompt.innerHTML = `请点按下方高亮橙键：<strong id="guide-target-letter">${curKey.toUpperCase()}</strong>`;
     }
@@ -690,33 +857,35 @@ function resolveEndpoints(epCfg) {
 
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        if (guideStep >= GUIDE_SEQUENCE.length) return;
-        const ok = k === curKey || (curKey === 'a' && k === 's');
-        if (!ok) return;
-        vibrateHit();
-        guideStep += 1;
-        renderGuideStep();
-        if (guideStep >= GUIDE_SEQUENCE.length) {
-          markGuideDone();
-          setTimeout(() => {
-            modalGuide.classList.add('is-hidden');
-          }, 560);
-        }
+        handleGuideKey(k);
       });
       guideKeysEl.appendChild(btn);
     });
   }
 
   function openGuide() {
+    clearGuideCloseTimer();
+    awaitingStarterDraft = false;
     guideStep = 0;
+    updateGuideHeader(1);
+    if (btnGuideEnterLobby) btnGuideEnterLobby.classList.add('is-hidden');
     renderGuideStep();
     modalGuide.classList.remove('is-hidden');
+    ensureDraftVfx();
   }
 
-  btnGuideSkip.addEventListener('click', () => {
+  function closeGuideToLobby() {
+    clearGuideCloseTimer();
+    awaitingStarterDraft = false;
     markGuideDone();
     modalGuide.classList.add('is-hidden');
-  });
+    focusNicknameIfEmpty();
+  }
+
+  btnGuideSkip.addEventListener('click', closeGuideToLobby);
+  if (btnGuideEnterLobby) {
+    btnGuideEnterLobby.addEventListener('click', closeGuideToLobby);
+  }
   btnOpenGuide.addEventListener('click', openGuide);
 
   // ------------------------------------------------------------------
@@ -805,21 +974,46 @@ function resolveEndpoints(epCfg) {
   }
 
   let nickDebounceId = null;
-  nicknameInput.value = profile.nickname || '';
-  nicknameInput.addEventListener('input', () => {
+  let nickComposing = false;
+  function commitNicknameFromInput(sendImmediately = false) {
     profile.nickname = nicknameInput.value.trim();
     if (profile.nickname) {
       nickError.classList.add('is-hidden');
       nickInputWrap.classList.remove('is-invalid');
     }
     saveProfile(profile);
-    if (nickDebounceId) clearTimeout(nickDebounceId);
-    nickDebounceId = setTimeout(() => {
+    if (nickDebounceId) {
+      clearTimeout(nickDebounceId);
+      nickDebounceId = null;
+    }
+    if (sendImmediately) {
       if (profile.nickname) sendJoin();
-    }, 450);
+    } else {
+      nickDebounceId = setTimeout(() => {
+        nickDebounceId = null;
+        if (profile.nickname && !nickComposing) sendJoin();
+      }, 450);
+    }
+  }
+  nicknameInput.value = profile.nickname || '';
+  nicknameInput.addEventListener('compositionstart', () => {
+    nickComposing = true;
+    if (nickDebounceId) {
+      clearTimeout(nickDebounceId);
+      nickDebounceId = null;
+    }
+  });
+  nicknameInput.addEventListener('compositionend', () => {
+    nickComposing = false;
+    commitNicknameFromInput(false);
+  });
+  nicknameInput.addEventListener('input', (e) => {
+    if (nickComposing || e.isComposing) return;
+    commitNicknameFromInput(false);
   });
   nicknameInput.addEventListener('blur', () => {
-    if (profile.nickname) sendJoin();
+    if (nickComposing) return;
+    commitNicknameFromInput(true);
   });
 
   function syncRoleButtons() {
@@ -913,6 +1107,7 @@ function resolveEndpoints(epCfg) {
   // ------------------------------------------------------------------
   // 匹配 & 约战等待（服务端驱动）
   // ------------------------------------------------------------------
+  let matchFoundPending = false;
   function startQuickMatchmaking() {
     if (!ensureNickname()) return;
     if (!wsState.connected) {
@@ -921,7 +1116,10 @@ function resolveEndpoints(epCfg) {
       nickError.classList.remove('is-hidden');
       return;
     }
+    ensureWordBankLoaded();
     clearTransientTimers();
+    matchFoundPending = false;
+    btnCancelMatch.disabled = false;
     showView('matching');
     matchingBadge.textContent = '雷达搜人中';
     matchingTitle.textContent = '正在匹配在线同学...';
@@ -933,7 +1131,10 @@ function resolveEndpoints(epCfg) {
 
   function startDirectInvite(targetPlayer) {
     if (!wsState.connected) return;
+    ensureWordBankLoaded();
     clearTransientTimers();
+    matchFoundPending = false;
+    btnCancelMatch.disabled = false;
     showView('matching');
     matchingBadge.textContent = '约战发出';
     matchingTitle.textContent = `正在向 #${targetPlayer.rank} ${targetPlayer.nickname} 发起约战...`;
@@ -945,7 +1146,13 @@ function resolveEndpoints(epCfg) {
   btnQuickPlay.addEventListener('click', startQuickMatchmaking);
   btnCancelMatch.addEventListener('click', () => {
     clearTransientTimers();
-    sendWs({ type: 'cancel_queue' });
+    if (matchFoundPending) {
+      matchFoundPending = false;
+      btnCancelMatch.disabled = false;
+      sendWs({ type: 'quit_match' });
+    } else {
+      sendWs({ type: 'cancel_queue' });
+    }
     showView('lobby');
   });
 
@@ -997,7 +1204,7 @@ function resolveEndpoints(epCfg) {
   function stepSpectate(dt, timeSec) {
     if (!spectateState.active) return;
     spectateState.remainSec = Math.max(0, spectateState.remainSec - dt);
-    const k = clamp(dt * 10, 0, 1);
+    const k = 1 - Math.exp(-Math.max(0.001, dt) * 11);
     spectateState.policeS += (spectateState.targetPoliceS - spectateState.policeS) * k;
     spectateState.thiefS += (spectateState.targetThiefS - spectateState.thiefS) * k;
 
@@ -1030,10 +1237,19 @@ function resolveEndpoints(epCfg) {
     sendWs({ type: 'queue_challenge', room_id: spectateState.roomId });
   });
   btnCancelQueue.addEventListener('click', () => {
+    if (spectateState.queued && spectateState.roomId) {
+      sendWs({ type: 'cancel_queue_challenge', room_id: spectateState.roomId });
+    }
     spectateState.queued = false;
+    spectateState.queuePos = 0;
     renderSpectateQueueUi();
   });
   btnLeaveSpectate.addEventListener('click', () => {
+    if (spectateState.queued && spectateState.roomId) {
+      sendWs({ type: 'cancel_queue_challenge', room_id: spectateState.roomId });
+    }
+    spectateState.queued = false;
+    spectateState.queuePos = 0;
     spectateState.active = false;
     spectateState.roomId = null;
     clearTransientTimers();
@@ -1101,6 +1317,13 @@ function resolveEndpoints(epCfg) {
     lastServerPoliceHits: 0,
     lastServerThiefHits: 0,
     lastTickAt: 0,
+    inputSeq: 0,
+    lastAutoScale: -1,
+    lastKbBlackout: false,
+    lastKbSwapSig: '',
+    syllableNodes: [],
+    prevCurIdx: -1,
+    prevShakeCur: false,
     panicLockTimer: null,
     keyMap: {}
   };
@@ -1251,13 +1474,18 @@ function resolveEndpoints(epCfg) {
     match.curS = 0;
     match.curC = 0;
     match.autoStartAt = 0;
+    match.syllableNodes = [];
+    match.prevCurIdx = -1;
+    match.prevShakeCur = false;
     matchHanzi.textContent = w.hanzi;
+    buildSyllableNodes();
     renderSyllables();
     renderKeyboardVisuals();
   }
 
-  function renderSyllables() {
+  function buildSyllableNodes() {
     matchSyllables.innerHTML = '';
+    match.syllableNodes = [];
     match.syllables.forEach((syl, sIdx) => {
       const grp = document.createElement('span');
       grp.className = 'syl-group';
@@ -1265,16 +1493,25 @@ function resolveEndpoints(epCfg) {
         const ch = document.createElement('span');
         ch.className = 'syl-ch';
         ch.textContent = syl[cIdx];
-        if (sIdx < match.curS || (sIdx === match.curS && cIdx < match.curC)) {
-          ch.classList.add('is-done');
-        } else if (sIdx === match.curS && cIdx === match.curC) {
-          ch.classList.add('is-cur');
-          if (match.shakeCur) ch.classList.add('is-shake');
-        }
         grp.appendChild(ch);
+        match.syllableNodes.push({ el: ch, sIdx, cIdx });
       }
       matchSyllables.appendChild(grp);
     });
+  }
+
+  function renderSyllables() {
+    if (!match.syllableNodes.length) {
+      buildSyllableNodes();
+    }
+    for (let i = 0; i < match.syllableNodes.length; i++) {
+      const node = match.syllableNodes[i];
+      const isDone = node.sIdx < match.curS || (node.sIdx === match.curS && node.cIdx < match.curC);
+      const isCur = node.sIdx === match.curS && node.cIdx === match.curC;
+      node.el.classList.toggle('is-done', isDone);
+      node.el.classList.toggle('is-cur', isCur);
+      node.el.classList.toggle('is-shake', isCur && Boolean(match.shakeCur));
+    }
   }
 
   function getTargetAndNext() {
@@ -1303,12 +1540,17 @@ function resolveEndpoints(epCfg) {
     matchKbRows.classList.toggle('is-banana-stun', isStunned);
 
     const swapMap = {};
+    let swapSig = '';
     if (isSwap) {
       match.swapPairs.forEach(([a, b]) => {
         swapMap[a] = b;
         swapMap[b] = a;
+        swapSig += `${a}${b}`;
       });
     }
+    const labelsDirty = isBlackout !== match.lastKbBlackout || swapSig !== match.lastKbSwapSig;
+    match.lastKbBlackout = isBlackout;
+    match.lastKbSwapSig = swapSig;
 
     Object.entries(match.keyMap).forEach(([k, btn]) => {
       btn.classList.remove(
@@ -1321,13 +1563,15 @@ function resolveEndpoints(epCfg) {
         'is-fever'
       );
       if (isBlackout) {
-        btn.textContent = '';
+        if (labelsDirty) btn.textContent = '';
         btn.classList.add('is-blackout');
         return;
       }
 
-      const label = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
-      btn.textContent = label;
+      if (labelsDirty) {
+        const label = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
+        btn.textContent = label;
+      }
 
       if (isFaulty && k === match.faultyRedKey) {
         btn.classList.add('is-faulty-red');
@@ -1389,11 +1633,12 @@ function resolveEndpoints(epCfg) {
       wordCompleted = true;
     } else {
       const autoLv = getPassiveLv('auto_complete');
-      if (autoLv > 0 && curSyl.length >= 2) {
+      const activeSyl = match.syllables[match.curS] || '';
+      if (autoLv > 0 && activeSyl.length >= 2) {
         const lvCfg = cardById.auto_complete?.levels?.[String(autoLv)] || {};
         const trigRatio = Number(lvCfg.trigger_ratio ?? 0.5);
         match.autoCompleteMs = Number(lvCfg.complete_ms ?? 420);
-        if (match.curC / curSyl.length >= trigRatio) {
+        if (match.curC / activeSyl.length >= trigRatio) {
           match.autoStartAt = performance.now();
         } else {
           match.autoStartAt = 0;
@@ -1414,8 +1659,7 @@ function resolveEndpoints(epCfg) {
 
     const now = performance.now();
     if (!wsState.connected || (now - match.lastTickAt) > 3500) {
-      matchToast.textContent = '网络同步中，正在重连...';
-      showToast('网络同步中，正在重连...');
+      notifySyncReconnectToast(now);
       return;
     }
     if (now < match.stunnedUntil) {
@@ -1498,13 +1742,25 @@ function resolveEndpoints(epCfg) {
       } else if (skipStep) {
         match.curS += 1;
         match.curC = 1;
+        match.autoStartAt = 0;
         if (match.curS >= match.syllables.length) {
           match.wordIdx += 1;
           loadWord(match.wordIdx);
           wordDone = true;
         } else {
-          renderSyllables();
-          renderKeyboardVisuals();
+          const nextSyl = match.syllables[match.curS] || '';
+          if (match.curC >= nextSyl.length) {
+            match.curS += 1;
+            match.curC = 0;
+          }
+          if (match.curS >= match.syllables.length) {
+            match.wordIdx += 1;
+            loadWord(match.wordIdx);
+            wordDone = true;
+          } else {
+            renderSyllables();
+            renderKeyboardVisuals();
+          }
         }
         matchToast.textContent = '宽容省键简拼飞跃!';
       } else if (fuzzyStep) {
@@ -1576,8 +1832,11 @@ function resolveEndpoints(epCfg) {
       renderSyllables();
     }
 
+    match.inputSeq += 1;
     sendWs({
       type: 'input',
+      seq: match.inputSeq,
+      client_ts: Math.round(now),
       key: letter,
       hit,
       word_done: wordDone
@@ -1589,8 +1848,13 @@ function resolveEndpoints(epCfg) {
     updateActiveSkillButton();
   }
 
+  let lastOptimisticCast = null;
   btnUseActive.addEventListener('click', () => {
     const now = performance.now();
+    if (!wsState.connected) {
+      notifySyncReconnectToast(now);
+      return;
+    }
     if (
       !match.active
       || !profile.slots.active
@@ -1601,6 +1865,12 @@ function resolveEndpoints(epCfg) {
       return;
     }
     const actId = profile.slots.active.id;
+    lastOptimisticCast = {
+      cardId: actId,
+      prevActive: { ...profile.slots.active },
+      prevStock: match.activeStock,
+      prevCharge: match.charge
+    };
     match.charge = 0;
     match.activeStock = Math.max(0, match.activeStock - 1);
     if (match.activeStock <= 0) {
@@ -1626,6 +1896,22 @@ function resolveEndpoints(epCfg) {
   function beginLiveMatch(msg) {
     clearTransientTimers();
     clearPanicLockTimer();
+    matchFoundPending = false;
+    btnCancelMatch.disabled = false;
+    if (modalShop) modalShop.classList.add('is-hidden');
+    if (modalGuide) {
+      clearGuideCloseTimer();
+      modalGuide.classList.add('is-hidden');
+    }
+    closeIncomingChallengeModal();
+    if (normalWordBank === FALLBACK_WORD_BANK) {
+      ensureWordBankLoaded().then(() => {
+        if (match.active && match.wordIdx === 0 && match.curS === 0 && match.curC === 0 && normalWordBank !== FALLBACK_WORD_BANK) {
+          match.wordOrder = buildShuffledIndices(normalWordBank.length);
+          loadWord(0);
+        }
+      });
+    }
     const myRole = msg.role === 'thief' ? 'thief' : 'police';
     const trackLen = Number(msg.track_length || rulesCfg.match?.track_length_meters || 80);
     const finS = mapAdapter.finishS || 0.94;
@@ -1664,6 +1950,7 @@ function resolveEndpoints(epCfg) {
     }
     match.activeCooldownUntil = 0;
     match.lastCdText = '';
+    lastOptimisticCast = null;
     match.shieldCharges = shieldMax;
     match.feverUntil = 0;
     match.blackoutUntil = 0;
@@ -1691,6 +1978,9 @@ function resolveEndpoints(epCfg) {
     match.lastServerPoliceHits = Number(msg.police_hits ?? 0);
     match.lastServerThiefHits = Number(msg.thief_hits ?? 0);
     match.lastTickAt = performance.now();
+    match.lastAutoScale = -1;
+    match.lastKbBlackout = false;
+    match.lastKbSwapSig = '';
 
     matchRoleTag.textContent = myRole === 'police' ? '我是警察' : '我是小偷';
     matchRoleTag.classList.toggle('is-thief', myRole === 'thief');
@@ -1699,7 +1989,8 @@ function resolveEndpoints(epCfg) {
     matchAccEl.textContent = '100%';
     matchToast.textContent = msg.has_first_shield ? '首击免疫盾就绪，冲过黑白格终点!' : '冲过黑白格终点即逃脱!';
     matchResultBanner.classList.add('is-hidden');
-    matchAutoFill.style.width = '0%';
+    matchAutoFill.style.transform = 'scaleX(0)';
+    match.lastAutoScale = 0;
     matchAutoText.textContent = getPassiveLv('auto_complete') > 0 ? '极速读条补全就绪' : '读条补全(抽卡解锁)';
 
     loadWord(match.wordIdx);
@@ -1711,6 +2002,7 @@ function resolveEndpoints(epCfg) {
     const cid = msg.card_id;
     const isMine = msg.by === match.myRole;
     if (isMine && 'caster_active_stock' in msg) {
+      lastOptimisticCast = null;
       match.activeStock = Math.max(0, Number(msg.caster_active_stock));
       if (!msg.caster_active_card || match.activeStock <= 0) {
         profile.slots.active = null;
@@ -1783,25 +2075,36 @@ function resolveEndpoints(epCfg) {
     renderKeyboardVisuals();
   }
 
+  function setAutoBarScale(ratio) {
+    const clamped = clamp(ratio, 0, 1);
+    const quantized = Math.round(clamped * 200) / 200;
+    if (quantized === match.lastAutoScale) return;
+    match.lastAutoScale = quantized;
+    matchAutoFill.style.transform = `scaleX(${quantized})`;
+  }
+
   function stepMatch(dt, timeSec) {
     if (!match.active) return;
     const now = performance.now();
     match.remainSec = Math.max(0, match.remainSec - dt);
 
-    const lerpAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 11);
-    match.policeS += (match.targetPoliceS - match.policeS) * lerpAlpha;
-    match.thiefS += (match.targetThiefS - match.thiefS) * lerpAlpha;
+    const safeDt = Math.max(0.001, dt);
+    const dp = match.targetPoliceS - match.policeS;
+    const dtS = match.targetThiefS - match.thiefS;
+    const pRate = Math.abs(dp) > 0.08 ? 6.5 : 11;
+    const tRate = Math.abs(dtS) > 0.08 ? 6.5 : 11;
+    match.policeS += dp * (1 - Math.exp(-safeDt * pRate));
+    match.thiefS += dtS * (1 - Math.exp(-safeDt * tRate));
 
     if (match.autoStartAt > 0 && getPassiveLv('auto_complete') > 0 && now >= match.stunnedUntil) {
       const p = Math.min(1, (now - match.autoStartAt) / Math.max(120, match.autoCompleteMs));
-      matchAutoFill.style.width = `${Math.round(p * 100)}%`;
+      setAutoBarScale(p);
       if (p >= 1) {
         if (!wsState.connected || (now - match.lastTickAt) > 3500) {
-          matchToast.textContent = '网络同步中，正在重连...';
-          showToast('网络同步中，正在重连...');
+          notifySyncReconnectToast(now);
         } else {
           match.autoStartAt = 0;
-          matchAutoFill.style.width = '0%';
+          setAutoBarScale(0);
           match.wordIdx += 1;
           const inChaosWindow = now < match.dialectUntil;
           loadWord(match.wordIdx, inChaosWindow ? buildChaosWord() : null);
@@ -1820,11 +2123,19 @@ function resolveEndpoints(epCfg) {
           } else {
             match.targetThiefS = Math.min(finS, match.targetThiefS + autoStep);
           }
-          sendWs({ type: 'input', key: ' ', hit: true, word_done: true });
+          match.inputSeq += 1;
+          sendWs({
+            type: 'input',
+            seq: match.inputSeq,
+            client_ts: Math.round(now),
+            key: ' ',
+            hit: true,
+            word_done: true
+          });
         }
       }
     } else {
-      matchAutoFill.style.width = '0%';
+      setAutoBarScale(0);
     }
 
     if (match.activeCooldownUntil > 0) {
@@ -1892,27 +2203,86 @@ function resolveEndpoints(epCfg) {
     showView('lobby');
   });
 
-  // PC 物理键盘支持
+  // PC 物理键盘支持（引导试敲 & 实战对局）
   window.addEventListener('keydown', (e) => {
-    if (!match.active || e.repeat) return;
-    if (/^[a-zA-Z]$/.test(e.key)) {
-      e.preventDefault();
-      handleKeyPress(e.key.toLowerCase());
+    if (e.repeat) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl
+      && (
+        activeEl.tagName === 'INPUT'
+        || activeEl.tagName === 'TEXTAREA'
+        || activeEl.tagName === 'SELECT'
+        || activeEl.isContentEditable
+      )
+    ) {
+      return;
     }
+    if (!/^[a-zA-Z]$/.test(e.key)) return;
+    const keyLower = e.key.toLowerCase();
+    if (modalGuide && !modalGuide.classList.contains('is-hidden')) {
+      if (keyLower === 'p' || keyLower === 'a' || keyLower === 'o' || keyLower === 's') {
+        e.preventDefault();
+        handleGuideKey(keyLower);
+      }
+      return;
+    }
+    if (!match.active) return;
+    e.preventDefault();
+    handleKeyPress(keyLower);
   });
 
   // ------------------------------------------------------------------
-  // 赛后 3D 肉鸽抽卡（使用服务端下发的 draft_options）
+  // 赛后 3D 肉鸽抽卡 & 新手首抽（使用服务端下发的 draft_options）
   // ------------------------------------------------------------------
   const draftState = {
     cards: [],
     gen: 0,
+    isStarter: false,
+    durationSec: 6,
+    starterConfirmed: false,
+    starterFlyDone: false,
+    starterExitDone: false,
     canPick: false,
     pickedIdx: -1,
+    confirmed: false,
+    countdownStartedAt: 0,
+    countdownMs: 6000,
     awaitingReplace: null,
     awaitingActiveChoice: null,
     keyEls: {}
   };
+
+  function resetDraftModeUi() {
+    if (draftStage) draftStage.classList.remove('is-starter');
+    if (draftAfterActions) draftAfterActions.classList.remove('is-starter');
+    if (draftStarterSub) {
+      draftStarterSub.textContent = '';
+      draftStarterSub.classList.add('is-hidden');
+    }
+    if (btnDraftSkip) btnDraftSkip.classList.remove('is-hidden');
+    if (btnDraftRematch) btnDraftRematch.classList.remove('is-hidden');
+    if (btnDraftLobby) btnDraftLobby.textContent = '返回大厅';
+  }
+
+  function finishStarterDraftToLobby() {
+    if (!draftState.isStarter || draftState.starterExitDone) return;
+    draftState.starterExitDone = true;
+    draftState.isStarter = false;
+    draftState.countdownStartedAt = 0;
+    resetDraftModeUi();
+    showView('lobby');
+    showToast('新手首抽已装槽，起个名字开追！');
+    focusNicknameIfEmpty();
+  }
+
+  function updateSkipButtonLabel() {
+    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score ?? 20;
+    if (btnDraftSkip) {
+      btnDraftSkip.textContent = `跳过(+${bonus}分)`;
+    }
+  }
 
   function closeDraftActiveChoice() {
     draftState.awaitingActiveChoice = null;
@@ -1971,21 +2341,35 @@ function resolveEndpoints(epCfg) {
     draftSlotDock.appendChild(aEl);
   }
 
-  function openDraftScreen(msg) {
+  function openDraftScreen(msg, { isStarter = false } = {}) {
     clearTransientTimers();
-    draftVfx.resetEffects();
+    if (draftVfx) draftVfx.resetEffects();
+    resetDraftModeUi();
     draftCardArena.classList.remove('has-picked');
     draftPickBackdrop.style.removeProperty('--scrim-alpha');
     draftState.gen += 1;
     const myGen = draftState.gen;
+    draftState.isStarter = Boolean(isStarter);
+    draftState.starterConfirmed = false;
+    draftState.starterFlyDone = false;
+    draftState.starterExitDone = false;
     draftState.canPick = false;
     draftState.pickedIdx = -1;
+    draftState.confirmed = false;
+    draftState.durationSec = isStarter
+      ? Math.max(1, Number(msg.draft_sec || 20))
+      : Math.max(1, Number(rulesCfg.roguelike?.draft_auto_pick_sec || 6));
+    draftState.countdownMs = draftState.durationSec * 1000;
+    draftState.countdownStartedAt = performance.now();
     draftState.awaitingReplace = null;
     closeDraftActiveChoice();
+    updateSkipButtonLabel();
     draftCountdownFill.style.width = '100%';
     Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
 
-    const serverOptions = Array.isArray(msg.draft_options) ? msg.draft_options : [];
+    const serverOptions = Array.isArray(msg.draft_options)
+      ? msg.draft_options
+      : (Array.isArray(msg.options) ? msg.options : []);
     const mergedCards = serverOptions.map((opt) => {
       const full = cardById[opt.id] || {};
       return {
@@ -1997,14 +2381,27 @@ function resolveEndpoints(epCfg) {
       };
     });
 
-    const won = Boolean(msg.won);
-    const reasonLabel = msg.reason === 'caught'
-      ? (won ? '抓捕成功！' : '被警察追上了')
-      : (won ? '成功逃脱！' : '小偷溜走了');
-
     draftState.cards = mergedCards;
-    draftBanner.textContent = won ? `${reasonLabel} · 3选1` : '败者复仇 · 2选1';
-    draftBanner.style.background = won ? '#FACC15' : '#DDD6FE';
+    if (isStarter) {
+      if (draftStage) draftStage.classList.add('is-starter');
+      if (draftAfterActions) draftAfterActions.classList.add('is-starter');
+      draftBanner.textContent = '新手见面礼 · 开局首抽 3 选 1';
+      draftBanner.style.background = '#FACC15';
+      if (draftStarterSub) {
+        draftStarterSub.textContent = '免费带走 1 张开局卡牌（含低概率欧皇 SSR），装槽后立刻起名开追！';
+        draftStarterSub.classList.remove('is-hidden');
+      }
+      if (btnDraftSkip) btnDraftSkip.classList.add('is-hidden');
+      if (btnDraftRematch) btnDraftRematch.classList.add('is-hidden');
+      if (btnDraftLobby) btnDraftLobby.textContent = '进入大厅起名';
+    } else {
+      const won = Boolean(msg.won);
+      const reasonLabel = msg.reason === 'caught'
+        ? (won ? '抓捕成功！' : '被警察追上了')
+        : (won ? '成功逃脱！' : '小偷溜走了');
+      draftBanner.textContent = won ? `${reasonLabel} · 3选1` : '败者复仇 · 2选1';
+      draftBanner.style.background = won ? '#FACC15' : '#DDD6FE';
+    }
     renderDraftSlots(false);
 
     draftCardGrid.className = draftState.cards.length === 2 ? 'card-grid is-two' : 'card-grid';
@@ -2013,7 +2410,7 @@ function resolveEndpoints(epCfg) {
     showView('draft');
 
     requestAnimationFrame(() => {
-      draftVfx.resize();
+      if (draftVfx) draftVfx.resize();
       const entries = draftState.cards.map((card, idx) => {
         const style = themeCfg.card_tiers[card.tier] || themeCfg.card_tiers.A;
         const nextLv = Number(card.next_level || 1);
@@ -2074,9 +2471,17 @@ function resolveEndpoints(epCfg) {
 
       const antiMs = rulesCfg.roguelike?.draft_anti_misclick_ms || 350;
       draftStatusText.textContent = `防误触锁 ${antiMs}ms...`;
-      draftVfx.triggerSpinSlamEntry(entries, {
-        isCurrentGen: () => myGen === draftState.gen,
-        registerTimer: addTimer
+      ensureDraftVfx().then((vfx) => {
+        if (myGen !== draftState.gen) return;
+        if (vfx) {
+          vfx.resize();
+          vfx.triggerSpinSlamEntry(entries, {
+            isCurrentGen: () => myGen === draftState.gen,
+            registerTimer: addTimer
+          });
+        } else {
+          entries.forEach(({ wrap }) => wrap.classList.add('is-flipped'));
+        }
       });
 
       addTimer(() => {
@@ -2100,7 +2505,7 @@ function resolveEndpoints(epCfg) {
     const scrimAlpha = (tierCfg.pickRays && tierCfg.pickRays.scrimAlpha) || 0.45;
     draftPickBackdrop.style.setProperty('--scrim-alpha', String(scrimAlpha));
     draftCardArena.classList.add('has-picked');
-    if (wrap) {
+    if (wrap && draftVfx) {
       draftVfx.triggerPickProjection(wrap, card.tier, { persist });
     }
   }
@@ -2163,6 +2568,8 @@ function resolveEndpoints(epCfg) {
 
   function equipDraftCard(idx, wrap, card, forcedIdx, activeMode = 'auto') {
     draftState.pickedIdx = idx;
+    draftState.confirmed = true;
+    draftState.countdownStartedAt = 0;
     closeDraftActiveChoice();
     applyDraftSpotlight(idx, card, { persist: false });
 
@@ -2213,8 +2620,9 @@ function resolveEndpoints(epCfg) {
     renderLobbyDeck();
     sendWs({ type: 'draft_pick', card_id: card.id, replace_id: replaceId, active_mode: activeMode });
 
+    const myGen = draftState.gen;
     const pills = draftSlotDock.querySelectorAll('.slot-pill');
-    draftVfx.flyCardToSlot(wrap, pills[targetDomIdx], card, () => {
+    const onFlyComplete = () => {
       renderDraftSlots(false);
       Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
       const targets = card.mini_kb_keys === 'ALL' ? Object.keys(draftState.keyEls) : (card.mini_kb_keys || []);
@@ -2224,7 +2632,20 @@ function resolveEndpoints(epCfg) {
         }
       });
       draftStatusText.textContent = `${label} [${card.name}]`;
-    });
+      if (draftState.isStarter && draftState.gen === myGen) {
+        draftState.starterFlyDone = true;
+        if (draftState.starterConfirmed) {
+          addTimer(() => {
+            if (draftState.gen === myGen) finishStarterDraftToLobby();
+          }, 650);
+        }
+      }
+    };
+    if (draftVfx) {
+      draftVfx.flyCardToSlot(wrap, pills[targetDomIdx], card, onFlyComplete);
+    } else {
+      onFlyComplete();
+    }
   }
 
   btnDraftActiveMerge.addEventListener('click', () => {
@@ -2242,25 +2663,41 @@ function resolveEndpoints(epCfg) {
     draftState.pickedIdx = -1;
     draftCardArena.classList.remove('has-picked');
     draftPickBackdrop.style.removeProperty('--scrim-alpha');
-    draftVfx.resetEffects();
+    if (draftVfx) draftVfx.resetEffects();
     Array.from(draftCardGrid.children).forEach((el) => el.classList.remove('is-picked', 'is-dimmed'));
     draftStatusText.textContent = '点击选择 1 张强化卡';
   });
 
   btnDraftSkip.addEventListener('click', () => {
-    if (!draftState.canPick || draftState.pickedIdx !== -1) return;
+    if (!draftState.canPick || draftState.confirmed || draftState.pickedIdx !== -1) return;
     closeDraftActiveChoice();
     draftState.pickedIdx = -2;
+    draftState.confirmed = true;
+    draftState.countdownStartedAt = 0;
     sendWs({ type: 'draft_pick', card_id: 'skip' });
     Array.from(draftCardGrid.children).forEach((el) => el.classList.add('is-dimmed'));
-    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score || 20;
+    const bonus = rulesCfg.roguelike?.skip_draft_bonus_score ?? 20;
     draftStatusText.textContent = `已跳过抽卡（+${bonus} 积分 / +25 金币）`;
   });
 
-  btnDraftRematch.addEventListener('click', startQuickMatchmaking);
+  btnDraftRematch.addEventListener('click', () => {
+    draftState.isStarter = false;
+    resetDraftModeUi();
+    startQuickMatchmaking();
+  });
   btnDraftLobby.addEventListener('click', () => {
-    if (draftState.pickedIdx === -1) {
+    if (!draftState.confirmed) {
+      draftState.confirmed = true;
+      draftState.countdownStartedAt = 0;
       sendWs({ type: 'draft_pick', card_id: 'skip' });
+    }
+    if (draftState.isStarter) {
+      draftState.starterExitDone = true;
+      draftState.isStarter = false;
+      resetDraftModeUi();
+      showView('lobby');
+      focusNicknameIfEmpty();
+      return;
     }
     showView('lobby');
   });
@@ -2322,12 +2759,15 @@ function resolveEndpoints(epCfg) {
   // ------------------------------------------------------------------
   const tickerQueue = [];
   const laneFreeAt = [0, 0, 0];
+  const laneAnnId = [null, null, null];
+  const tickerCleanupTimers = new Map();
   let tickerDrainTimer = null;
 
   function spawnFloatingTicker(msg, laneIdx) {
     if (!globalTickerLayer) return;
+    const annIdStr = String(msg.id ?? '');
     const el = document.createElement('div');
-    el.dataset.annId = String(msg.id ?? '');
+    el.dataset.annId = annIdStr;
     const isBounty = msg.kind === 'bounty';
     const isClaimed = msg.kind === 'bounty_claimed';
     el.className = 'ticker-float ' + (isBounty ? 'is-bounty' : (isClaimed ? 'is-claimed' : 'is-megaphone'));
@@ -2361,19 +2801,27 @@ function resolveEndpoints(epCfg) {
     const durationMs = Math.max(6000, Math.min(13500, Math.round((totalDist / speedPx) * 1000)));
     const clearMs = Math.max(1200, Math.round(((elW + 56) / speedPx) * 1000));
     laneFreeAt[laneIdx] = performance.now() + clearMs;
+    laneAnnId[laneIdx] = annIdStr;
 
     el.style.setProperty('--ticker-to', `${-(elW + 32)}px`);
     el.style.animationDuration = `${durationMs}ms`;
     el.classList.add('is-gliding');
 
     let cleaned = false;
+    let fallbackTimerId = null;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      if (fallbackTimerId !== null) {
+        clearTimeout(fallbackTimerId);
+        tickerCleanupTimers.delete(el);
+        fallbackTimerId = null;
+      }
       el.remove();
     };
     el.addEventListener('animationend', cleanup, { once: true });
-    setTimeout(cleanup, durationMs + 500);
+    fallbackTimerId = setTimeout(cleanup, durationMs + 500);
+    tickerCleanupTimers.set(el, fallbackTimerId);
   }
 
   function drainAnnouncementQueue() {
@@ -2617,6 +3065,12 @@ function resolveEndpoints(epCfg) {
 
     switch (msg.type) {
       case 'joined':
+        if (typeof msg.session_token === 'string' && msg.session_token) {
+          profile.sessionToken = msg.session_token;
+        }
+        if (typeof msg.starter_draft_claimed === 'boolean') {
+          serverStarterClaimed = msg.starter_draft_claimed;
+        }
         profile.score = Number(msg.score ?? profile.score);
         profile.coins = Number(msg.coins ?? profile.coins);
         profile.bountyCoins = Number(msg.bounty_coins ?? profile.bountyCoins);
@@ -2627,25 +3081,37 @@ function resolveEndpoints(epCfg) {
         profile.rank = Number(msg.rank ?? 0);
         syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
-        if (match.active && msg.in_room === false) {
-          match.active = false;
-          match.roomId = null;
-          match.feverUntil = 0;
-          match.blackoutUntil = 0;
-          match.dialectUntil = 0;
-          match.swapUntil = 0;
-          match.faultyUntil = 0;
-          match.stunnedUntil = 0;
-          match.thiefSlipUntil = 0;
-          match.missLockUntil = 0;
-          match.oppSlipping = false;
-          match.autoStartAt = 0;
-          matchKbRows.classList.remove('is-total-blackout', 'is-banana-stun');
-          matchResultBanner.classList.add('is-hidden');
-          clearTransientTimers();
-          clearPanicLockTimer();
-          showView('lobby');
-          showToast('上局对局已在断线期间结束，已返回大厅');
+        if (msg.in_room === false) {
+          if (match.active) {
+            match.active = false;
+            match.roomId = null;
+            match.feverUntil = 0;
+            match.blackoutUntil = 0;
+            match.dialectUntil = 0;
+            match.swapUntil = 0;
+            match.faultyUntil = 0;
+            match.stunnedUntil = 0;
+            match.thiefSlipUntil = 0;
+            match.missLockUntil = 0;
+            match.oppSlipping = false;
+            match.autoStartAt = 0;
+            matchKbRows.classList.remove('is-total-blackout', 'is-banana-stun');
+            matchResultBanner.classList.add('is-hidden');
+            clearTransientTimers();
+            clearPanicLockTimer();
+            showView('lobby');
+            showToast('上局对局已在断线期间结束，已返回大厅');
+          } else if (currentView === 'spectate' || currentView === 'matching') {
+            spectateState.active = false;
+            spectateState.roomId = null;
+            spectateState.queued = false;
+            spectateState.queuePos = 0;
+            matchFoundPending = false;
+            btnCancelMatch.disabled = false;
+            clearTransientTimers();
+            showView('lobby');
+            showToast('连接已恢复，已返回大厅');
+          }
         }
         break;
 
@@ -2677,6 +3143,11 @@ function resolveEndpoints(epCfg) {
           laneFreeAt[0] = 0;
           laneFreeAt[1] = 0;
           laneFreeAt[2] = 0;
+          laneAnnId[0] = null;
+          laneAnnId[1] = null;
+          laneAnnId[2] = null;
+          tickerCleanupTimers.forEach((tid) => clearTimeout(tid));
+          tickerCleanupTimers.clear();
           if (tickerDrainTimer) {
             clearTimeout(tickerDrainTimer);
             tickerDrainTimer = null;
@@ -2685,13 +3156,30 @@ function resolveEndpoints(epCfg) {
             globalTickerLayer.innerHTML = '';
           }
         } else if (msg.id !== undefined && msg.id !== null) {
-          const kept = tickerQueue.filter((item) => item?.id !== msg.id);
+          const targetIdStr = String(msg.id);
+          const kept = tickerQueue.filter((item) => String(item?.id ?? '') !== targetIdStr);
           tickerQueue.length = 0;
           tickerQueue.push(...kept);
+          for (let i = 0; i < laneAnnId.length; i++) {
+            if (laneAnnId[i] === targetIdStr) {
+              laneFreeAt[i] = 0;
+              laneAnnId[i] = null;
+            }
+          }
           if (globalTickerLayer) {
+            const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(targetIdStr)
+              : targetIdStr.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
             globalTickerLayer
-              .querySelectorAll(`[data-ann-id="${msg.id}"]`)
-              .forEach((node) => node.remove());
+              .querySelectorAll(`[data-ann-id="${escapedId}"]`)
+              .forEach((node) => {
+                const tid = tickerCleanupTimers.get(node);
+                if (tid !== undefined) {
+                  clearTimeout(tid);
+                  tickerCleanupTimers.delete(node);
+                }
+                node.remove();
+              });
           }
         }
         break;
@@ -2715,10 +3203,8 @@ function resolveEndpoints(epCfg) {
           match.activeStock = Math.max(0, Number(msg.active_stock ?? 0));
           updateActiveSkillButton();
         }
-        saveProfile(profile);
         updateRankBadge();
         updateCoinDisplay();
-        renderLobbyDeck();
         if (!modalShop.classList.contains('is-hidden')) updateShopModalState();
         break;
 
@@ -2741,7 +3227,10 @@ function resolveEndpoints(epCfg) {
 
       case 'match_found':
         spectateState.active = false;
+        ensureDraftVfx();
         if (currentView === 'matching') {
+          matchFoundPending = true;
+          btnCancelMatch.disabled = true;
           matchingBadge.textContent = msg.opponent_is_ghost ? '接入幽灵' : '匹配成功';
           matchingTitle.textContent = msg.opponent_is_ghost ? '已为你匹配幽灵分身' : '已锁定在线对手';
           matchingSub.textContent = '立刻进入厚德大道冲线 1v1...';
@@ -2757,7 +3246,55 @@ function resolveEndpoints(epCfg) {
       case 'room_sync':
         spectateState.active = false;
         syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
-        beginLiveMatch(msg);
+        if (match.active && msg.room_id === match.roomId) {
+          match.lastTickAt = now;
+          match.remainSec = Number(msg.remain_sec ?? match.remainSec);
+          match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
+          match.activeStock = typeof msg.active_stock === 'number'
+            ? Math.max(0, msg.active_stock)
+            : match.activeStock;
+          reconcileMatchPositions(msg, now);
+
+          const myIsPolice = match.myRole === 'police';
+          const myDebuff = msg.my_debuff || (myIsPolice ? msg.police_debuff : msg.thief_debuff) || null;
+          const oppDebuff = msg.opp_debuff || (myIsPolice ? msg.thief_debuff : msg.police_debuff) || null;
+          const debuffSec = Number(msg.debuff_remain_sec ?? msg.my_debuff_remain_sec ?? 0);
+          if (myDebuff && debuffSec > 0) {
+            const until = now + debuffSec * 1000;
+            if (myDebuff === 'blackout_caps') match.blackoutUntil = Math.max(match.blackoutUntil, until);
+            else if (myDebuff === 'key_swap') {
+              match.swapPairs = SWAP_PAIRS_FIVE;
+              match.swapUntil = Math.max(match.swapUntil, until);
+            } else if (myDebuff === 'banana_peel') {
+              match.stunnedUntil = Math.max(match.stunnedUntil, until);
+              match.thiefSlipUntil = Math.max(match.thiefSlipUntil, until);
+            } else if (myDebuff === 'faulty_key' && getPassiveLv('debounce_shield') === 0) {
+              match.faultyUntil = Math.max(match.faultyUntil, until);
+              if (!match.faultyRedKey) match.faultyRedKey = pickFaultyRedKey(getTargetAndNext().target);
+            } else if (myDebuff === 'dialect_drop') {
+              match.dialectUntil = Math.max(match.dialectUntil, until);
+            }
+          }
+          if (oppDebuff === 'banana_peel') {
+            match.oppSlipping = true;
+          }
+          if (typeof msg.shared_fever_remain_sec === 'number' && msg.shared_fever_remain_sec > 0) {
+            match.feverUntil = Math.max(match.feverUntil, now + msg.shared_fever_remain_sec * 1000);
+          }
+          if (typeof msg.shield_charges === 'number') {
+            match.shieldCharges = Math.max(0, msg.shield_charges);
+          }
+          if (typeof msg.miss_lock_sec === 'number') {
+            match.missLockUntil = msg.miss_lock_sec > 0 ? now + msg.miss_lock_sec * 1000 : 0;
+          }
+          if (typeof msg.charge === 'number' && Number.isFinite(msg.charge)) {
+            match.charge = clamp(Math.round(msg.charge), 0, match.maxCharge);
+          }
+          updateActiveSkillButton();
+          renderKeyboardVisuals();
+        } else {
+          beginLiveMatch(msg);
+        }
         break;
 
       case 'room_tick': {
@@ -2795,8 +3332,18 @@ function resolveEndpoints(epCfg) {
             }
             spectateState.lastServerThiefHits = msg.thief_hits;
           }
+          const hasBananaDebuff = msg.police_debuff === 'banana_peel' || msg.thief_debuff === 'banana_peel';
+          spectateState.thiefSlipping = hasBananaDebuff;
+          if (hasBananaDebuff && spectateState.bananaS === null) {
+            spectateState.bananaS = Math.min(
+              finS,
+              (msg.thief_debuff === 'banana_peel' ? spectateState.targetThiefS : spectateState.targetPoliceS) + 0.01
+            );
+          } else if (!hasBananaDebuff) {
+            spectateState.bananaS = null;
+          }
           if (msg.shared_fever) spectateState.fxMode = 'fever';
-          else if (msg.police_debuff === 'banana_peel' || msg.thief_debuff === 'banana_peel') spectateState.fxMode = 'banana';
+          else if (hasBananaDebuff) spectateState.fxMode = 'banana';
           else spectateState.fxMode = 'normal';
         }
         break;
@@ -2813,6 +3360,17 @@ function resolveEndpoints(epCfg) {
       case 'ack':
         if (match.active) {
           match.lastTickAt = now;
+          if (typeof msg.police_pos === 'number' && typeof msg.thief_pos === 'number') {
+            match.thiefPosMeters = Number(msg.thief_pos ?? match.thiefPosMeters);
+            reconcileMatchPositions(msg, now);
+          }
+          if (typeof msg.miss_lock_sec === 'number' && msg.miss_lock_sec > 0) {
+            match.missLockUntil = Math.max(match.missLockUntil, now + msg.miss_lock_sec * 1000);
+          }
+          if (typeof msg.charge === 'number' && Number.isFinite(msg.charge)) {
+            match.charge = clamp(Math.round(msg.charge), 0, match.maxCharge);
+            updateActiveSkillButton();
+          }
         }
         break;
 
@@ -2822,6 +3380,14 @@ function resolveEndpoints(epCfg) {
         } else if (spectateState.active && msg.room_id === spectateState.roomId) {
           spectateBanner.textContent = `${msg.by === 'police' ? '警察' : '小偷'} 释放了干扰道具!`;
           spectateBanner.classList.remove('is-hidden');
+          if (msg.card_id === 'banana_peel' && !msg.blocked_by_shield) {
+            const victimS = msg.by === 'police' ? spectateState.thiefS : spectateState.policeS;
+            spectateState.bananaS = Math.min(mapAdapter.finishS || 0.94, victimS + 0.01);
+            spectateState.thiefSlipping = true;
+            spectateState.fxMode = 'banana';
+          } else if (msg.card_id === 'shared_fever') {
+            spectateState.fxMode = 'fever';
+          }
         }
         break;
 
@@ -2866,12 +3432,35 @@ function resolveEndpoints(epCfg) {
         addTimer(() => openDraftScreen(msg), 800);
         break;
 
+      case 'starter_draft_ready':
+        clearGuideCloseTimer();
+        awaitingStarterDraft = false;
+        serverStarterClaimed = true;
+        markGuideDone();
+        if (modalGuide) modalGuide.classList.add('is-hidden');
+        openDraftScreen(msg, { isStarter: true });
+        break;
+
       case 'draft_confirmed':
         profile.score = Number(msg.score ?? profile.score);
         profile.coins = Number(msg.coins ?? profile.coins);
         if (Array.isArray(msg.next_match_buffs)) profile.nextMatchBuffs = msg.next_match_buffs;
         syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
+        if (draftState.isStarter) {
+          serverStarterClaimed = true;
+          draftState.starterConfirmed = true;
+          const myGen = draftState.gen;
+          if (draftState.starterFlyDone) {
+            addTimer(() => {
+              if (draftState.gen === myGen) finishStarterDraftToLobby();
+            }, 650);
+          } else {
+            addTimer(() => {
+              if (draftState.gen === myGen) finishStarterDraftToLobby();
+            }, 2200);
+          }
+        }
         break;
 
       case 'spectate_joined':
@@ -2888,6 +3477,12 @@ function resolveEndpoints(epCfg) {
         spectateState.thiefS = metersToS(14, spectateState.trackLength, mapAdapter.finishS || 0.94);
         spectateState.targetPoliceS = 0.08;
         spectateState.targetThiefS = spectateState.thiefS;
+        spectateState.remainSec = Number(msg.remain_sec ?? msg.duration_sec ?? rulesCfg.match?.round_duration_sec ?? 60);
+        spectateState.policeKey = '';
+        spectateState.thiefKey = '';
+        spectateState.fxMode = 'normal';
+        spectateState.bananaS = null;
+        spectateState.thiefSlipping = false;
         spectateState.thiefStumble = false;
         spectateState.thiefPanic = 0;
         spectateState.policeStumble = false;
@@ -2948,6 +3543,16 @@ function resolveEndpoints(epCfg) {
         if (msg.message) {
           showToast(msg.message);
         }
+        if (msg.code === 'session_token_mismatch' || msg.code === 'invalid_player_id') {
+          profile.sessionToken = '';
+          if (msg.code === 'invalid_player_id') {
+            profile.playerId = makePlayerId();
+          }
+          saveProfile(profile);
+          if (!msg.message) {
+            showToast('会话凭证已失效，已重置本地身份，请重试');
+          }
+        }
         if (msg.code === 'nickname_blocked') {
           if (typeof msg.nickname === 'string' && msg.nickname) {
             profile.nickname = msg.nickname;
@@ -2956,6 +3561,40 @@ function resolveEndpoints(epCfg) {
             updateRankBadge();
           }
           nicknameInput.focus();
+        }
+        if (msg.code === 'charge_not_ready') {
+          if (lastOptimisticCast) {
+            profile.slots.active = lastOptimisticCast.prevActive;
+            match.activeStock = lastOptimisticCast.prevStock;
+            match.charge = lastOptimisticCast.prevCharge;
+            lastOptimisticCast = null;
+            saveProfile(profile);
+            renderLobbyDeck();
+          }
+          if (typeof msg.charge === 'number' && Number.isFinite(msg.charge)) {
+            match.charge = clamp(Math.round(msg.charge), 0, match.maxCharge);
+          }
+          if (typeof msg.active_stock === 'number') {
+            match.activeStock = Math.max(0, msg.active_stock);
+          }
+          match.activeCooldownUntil = 0;
+          match.lastCdText = '';
+          updateActiveSkillButton();
+          if (!msg.message) {
+            showToast('连击充能不足，继续连击即可释放');
+          }
+        }
+        if (msg.code === 'starter_already_claimed') {
+          serverStarterClaimed = true;
+          if (awaitingStarterDraft) {
+            clearGuideCloseTimer();
+            awaitingStarterDraft = false;
+            if (modalGuide) modalGuide.classList.add('is-hidden');
+            focusNicknameIfEmpty();
+          }
+          if (!msg.message) {
+            showToast('新手见面礼已领取');
+          }
         }
         break;
     }
@@ -2966,6 +3605,7 @@ function resolveEndpoints(epCfg) {
   // ------------------------------------------------------------------
   syncRoleButtons();
   updateRankBadge();
+  updateSkipButtonLabel();
   renderLobbyDeck();
   renderLeaderboard(true);
   buildMatchKeyboard();
@@ -2973,6 +3613,7 @@ function resolveEndpoints(epCfg) {
   updateWsBadges();
   resizeActiveCanvases();
   connectWs();
+  setTimeout(() => { ensureWordBankLoaded(); }, 250);
 
   if (!hasGuideDone()) {
     openGuide();
@@ -2985,6 +3626,10 @@ function resolveEndpoints(epCfg) {
   function tick(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
+    if (document.hidden) {
+      requestAnimationFrame(tick);
+      return;
+    }
     const timeSec = (now - startTs) / 1000;
 
     if (currentView === 'lobby') {
@@ -2994,7 +3639,11 @@ function resolveEndpoints(epCfg) {
     } else if (currentView === 'match') {
       stepMatch(dt, timeSec);
     } else if (currentView === 'draft') {
-      draftVfx.stepParticles(dt);
+      if (draftVfx) draftVfx.stepParticles(dt);
+      if (!draftState.confirmed && draftState.countdownStartedAt > 0) {
+        const leftRatio = clamp(1 - (now - draftState.countdownStartedAt) / draftState.countdownMs, 0, 1);
+        draftCountdownFill.style.width = `${(leftRatio * 100).toFixed(2)}%`;
+      }
     }
     requestAnimationFrame(tick);
   }

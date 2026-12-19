@@ -419,3 +419,161 @@ def test_admin_player_slots_buffs_coins_and_ws_profile_sync(tmp_path: Path, monk
             sync_clr = _recv_until_type(ws_player, {"profile_sync"})
             assert sync_clr["active_card"] is None
             assert sync_clr["active_stock"] == 0
+
+
+def test_admin_config_rejects_bad_types_and_non_finite(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        cfg = client.get("/api/arena/admin/config", headers=headers).json()
+
+        bad_rates = copy.deepcopy(cfg["drop_rates"])
+        bad_rates["pools"]["winner"]["tier_probs"] = ["not", "a", "dict"]
+        assert (
+            client.put(
+                "/api/arena/admin/config/drop-rates",
+                headers=headers,
+                json={"drop_rates": bad_rates, "persist": False},
+            ).status_code
+            == 422
+        )
+
+        bad_cards = copy.deepcopy(cfg["cards"])
+        bad_cards[0]["weight"] = "inf"
+        assert (
+            client.put(
+                "/api/arena/admin/config/cards",
+                headers=headers,
+                json={"cards": bad_cards, "persist": False},
+            ).status_code
+            == 422
+        )
+
+        bad_rules = copy.deepcopy(cfg["rules"])
+        bad_rules["match"] = "not-a-dict"
+        assert (
+            client.put(
+                "/api/arena/admin/config/rules",
+                headers=headers,
+                json={"rules": bad_rules, "persist": False},
+            ).status_code
+            == 422
+        )
+
+        bot_resp = client.post(
+            "/api/arena/admin/bots",
+            headers=headers,
+            json={"nickname": "ValBot"},
+        )
+        bot_id = bot_resp.json()["created"][0]["bot_id"]
+        assert (
+            client.patch(
+                f"/api/arena/admin/bots/{bot_id}",
+                headers=headers,
+                json={"skill_cps": "nan"},
+            ).status_code
+            == 422
+        )
+
+        assert (
+            client.put(
+                "/api/arena/admin/announcements/settings",
+                headers=headers,
+                json={"cooldown_sec": "inf"},
+            ).status_code
+            == 422
+        )
+
+
+def test_admin_reset_leaderboard_clears_drafting_and_syncs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/arena") as ws:
+            ws.send_json({"type": "join", "player_id": "p_rst", "nickname": "ResetMe"})
+            _recv_until_type(ws, {"joined"})
+            sess = app.state.arena_hub.players["p_rst"]
+            sess.status = "drafting"
+            sess.pending_draft = [{"id": "zone_left", "tier": "A", "slot_type": "passive"}]
+            sess.score = 250
+
+            res = client.post(
+                "/api/arena/admin/leaderboard/reset",
+                headers=headers,
+                json={"target": "arena", "keep_bots": True},
+            )
+            assert res.status_code == 200
+            assert sess.status == "idle"
+            assert sess.pending_draft is None
+            assert sess.score == 100
+            ps = _recv_until_type(ws, {"profile_sync"})
+            assert ps["score"] == 100
+
+
+def test_docs_disabled_analyze_hardening_and_admin_rate_limit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app, _ = _make_isolated_app(tmp_path)
+
+    with TestClient(app) as client:
+        for route in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(route).status_code == 404
+
+        # Oversized nickname / target_text / typed_input rejected
+        r_long_nick = client.post(
+            "/api/analyze",
+            json={
+                "nickname": "n" * 33,
+                "target_text": "你好",
+                "typed_input": "ni hao",
+                "duration_sec": 2.0,
+            },
+        )
+        assert r_long_nick.status_code == 422
+
+        r_long_text = client.post(
+            "/api/analyze",
+            json={
+                "nickname": "Alice",
+                "target_text": "字" * 257,
+                "typed_input": "zi",
+                "duration_sec": 2.0,
+            },
+        )
+        assert r_long_text.status_code == 422
+
+        r_long_typed = client.post(
+            "/api/analyze",
+            json={
+                "nickname": "Alice",
+                "target_text": "你好",
+                "typed_input": "a" * 257,
+                "duration_sec": 2.0,
+            },
+        )
+        assert r_long_typed.status_code == 422
+
+        # Non-finite JSON numbers (Infinity / NaN) rejected
+        r_inf = client.post(
+            "/api/analyze",
+            content='{"nickname":"Alice","target_text":"你好","typed_input":"ni hao","duration_sec":2.0,"cpm":Infinity}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_inf.status_code == 422
+
+        r_nan = client.post(
+            "/api/analyze",
+            content='{"nickname":"Alice","target_text":"你好","typed_input":"ni hao","duration_sec":2.0,"score":NaN}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_nan.status_code == 422
+
+        # Admin brute-force protection: 10 failed attempts -> 11th returns 429
+        for _ in range(10):
+            resp = client.get("/api/arena/admin/auth", headers={"X-Admin-Token": "wrong-token"})
+            assert resp.status_code == 403
+        blocked = client.get("/api/arena/admin/auth", headers={"X-Admin-Token": "test-secret"})
+        assert blocked.status_code == 429

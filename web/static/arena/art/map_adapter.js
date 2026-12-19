@@ -1,5 +1,5 @@
-import { roundRectPath } from './primitives.js';
-import { createTrackSpline } from './spline.js';
+import { roundRectPath } from './primitives.js?v=2';
+import { createTrackSpline } from './spline.js?v=2';
 import {
   draw25DTree,
   drawClockTower,
@@ -12,7 +12,7 @@ import {
   drawStreetLamp,
   drawCampusBench,
   drawFlowerbed
-} from './landmarks.js?v=2';
+} from './landmarks.js?v=3';
 
 const landmarkRegistry = new Map();
 
@@ -46,7 +46,7 @@ function registerBuiltInLandmarks() {
 registerBuiltInLandmarks();
 
 export function createMapAdapter(mapConfig, themeConfig) {
-  const palette = themeConfig.map_palette;
+  const palette = themeConfig?.map_palette || {};
   const world = mapConfig.world || {
     width: 1600,
     height: 720,
@@ -71,10 +71,16 @@ export function createMapAdapter(mapConfig, themeConfig) {
     bgImage.onload = () => {
       bgLoaded = true;
     };
+    bgImage.onerror = () => {
+      bgLoaded = false;
+      bgImage = null;
+    };
     bgImage.src = mapConfig.background_image;
   }
 
   function strokeSpline(ctx, width, color) {
+    if (!spline.samples.length) return;
+    ctx.save();
     ctx.beginPath();
     spline.samples.forEach((p, idx) => {
       if (idx === 0) ctx.moveTo(p.x, p.y);
@@ -85,6 +91,7 @@ export function createMapAdapter(mapConfig, themeConfig) {
     ctx.lineJoin = 'round';
     ctx.strokeStyle = color;
     ctx.stroke();
+    ctx.restore();
   }
 
   function getLandmarkItems() {
@@ -245,7 +252,7 @@ export function createMapAdapter(mapConfig, themeConfig) {
     ctx.textBaseline = 'middle';
     markers.forEach((meters) => {
       const sVal = 0.08 + (Number(meters) / trackMeters) * spanS;
-      if (sVal <= 0.04 || sVal >= finishS - 0.04) return;
+      if (!Number.isFinite(sVal) || sVal <= 0.04 || sVal >= finishS - 0.04) return;
       const pt = spline.sampleAt(sVal);
       ctx.save();
       ctx.translate(pt.x, pt.y);
@@ -506,19 +513,6 @@ export function createMapAdapter(mapConfig, themeConfig) {
     drawCheckeredFinishLine(ctx, timeSec);
   }
 
-  function drawTerrain(ctx, timeSec) {
-    if (renderMode === 'image') {
-      drawImageTerrain(ctx, timeSec);
-      return;
-    }
-    drawGround(ctx, timeSec);
-    const verticals = getVerticalRenderables(timeSec).sort((a, b) => a.sortY - b.sortY);
-    for (let i = 0; i < verticals.length; i++) {
-      verticals[i].draw(ctx);
-    }
-    drawOverhead(ctx, timeSec);
-  }
-
   return {
     id: mapConfig.id || 'default_map',
     name: mapConfig.name || 'Track',
@@ -529,7 +523,6 @@ export function createMapAdapter(mapConfig, themeConfig) {
     sampleAt: (s) => spline.sampleAt(s),
     drawGround,
     getVerticalRenderables,
-    drawOverhead,
-    drawTerrain
+    drawOverhead
   };
 }

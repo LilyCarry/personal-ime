@@ -21,6 +21,11 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
 from web.server.moderation import TextModerator, sanitize_text
 
 logger = logging.getLogger(__name__)
@@ -263,15 +268,41 @@ def _percentile(values: list[float], pct: float) -> float:
     return float(ordered[idx])
 
 
-def _json_dumps(payload: dict[str, Any]) -> str:
+def _json_dumps_bytes(payload: Any) -> bytes:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(payload)
+        except TypeError:
+            pass
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _json_dumps(payload: Any) -> str:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(payload).decode("utf-8")
+        except TypeError:
+            pass
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_loads(raw: str | bytes) -> Any:
+    if _orjson is not None:
+        return _orjson.loads(raw)
+    return json.loads(raw)
 
 
 def _utf8_len(text: str) -> int:
     return len(text) if text.isascii() else len(text.encode("utf-8"))
 
 
-def _pack_frame(text: str) -> tuple[str, int]:
+def _pack_frame(payload: Any) -> tuple[str, int]:
+    if isinstance(payload, str):
+        return (payload, _utf8_len(payload))
+    if _orjson is not None:
+        raw_bytes = _json_dumps_bytes(payload)
+        return (raw_bytes.decode("utf-8"), len(raw_bytes))
+    text = _json_dumps(payload)
     return (text, _utf8_len(text))
 
 
@@ -911,9 +942,9 @@ class ArenaHub:
 
     def get_public_config_bytes(self) -> bytes:
         if self._public_config_bytes is None:
-            self._public_config_bytes = _json_dumps(
+            self._public_config_bytes = _json_dumps_bytes(
                 {"rules": self.rules, "cards": self.cards, "shop": SHOP_CATALOG}
-            ).encode("utf-8")
+            )
         return self._public_config_bytes
 
     def _card_level1(self, card_id: str) -> dict[str, Any]:
@@ -1014,15 +1045,13 @@ class ArenaHub:
         self.rooms.pop(room.room_id, None)
         room.challenger_queue.clear()
         spec_end_frame = _pack_frame(
-            _json_dumps(
-                {
-                    "type": "spectate_end",
-                    "room_id": room.room_id,
-                    "winner_role": "",
-                    "reason": "room_closed",
-                    "elapsed_sec": round(max(0.0, ts - room.started_at), 2),
-                }
-            )
+            {
+                "type": "spectate_end",
+                "room_id": room.room_id,
+                "winner_role": "",
+                "reason": "room_closed",
+                "elapsed_sec": round(max(0.0, ts - room.started_at), 2),
+            }
         )
         for spec_id in list(room.spectators):
             spec_sess = self.players.get(spec_id)
@@ -1300,7 +1329,7 @@ class ArenaHub:
     def _build_lobby_snapshot_frame(self) -> tuple[str, int]:
         if not self._lobby_snapshot_dirty and self._lobby_snapshot_cache is not None:
             return self._lobby_snapshot_cache
-        raw = _json_dumps(
+        frame = _pack_frame(
             {
                 "type": "lobby_snapshot",
                 "online": self._online_count(),
@@ -1310,7 +1339,6 @@ class ArenaHub:
                 "leaderboard": self._build_leaderboard(30, compact=True),
             }
         )
-        frame = _pack_frame(raw)
         self._lobby_snapshot_cache = frame
         self._lobby_snapshot_dirty = False
         return frame
@@ -1340,7 +1368,7 @@ class ArenaHub:
     def _build_lobby_snapshot_json(self) -> str:
         return self._build_lobby_snapshot_frame()[0]
 
-    def _build_room_tick_json(self, room: MatchRoom, now: float) -> str:
+    def _build_room_tick_payload(self, room: MatchRoom, now: float) -> dict[str, Any]:
         elapsed = max(0.0, now - room.started_at)
         remain = max(0.0, room.duration_sec - elapsed)
         payload: dict[str, Any] = {
@@ -1364,9 +1392,12 @@ class ArenaHub:
             payload["police_debuff"] = room.police_debuff["id"]
         if room.thief_debuff:
             payload["thief_debuff"] = room.thief_debuff["id"]
-        return _json_dumps(payload)
+        return payload
 
-    def _build_screen_snapshot_json(self, now: float) -> str:
+    def _build_room_tick_json(self, room: MatchRoom, now: float) -> str:
+        return _json_dumps(self._build_room_tick_payload(room, now))
+
+    def _build_screen_snapshot_payload(self, now: float) -> dict[str, Any]:
         room_list = list(self.rooms.values())
         featured = room_list[0] if room_list else None
         pairs = [
@@ -1390,19 +1421,20 @@ class ArenaHub:
                 "thief_pos": round(featured.thief_pos, 2),
                 "remain_sec": round(max(0.0, featured.duration_sec - (now - featured.started_at)), 1),
             }
-        return _json_dumps(
-            {
-                "type": "screen_snapshot",
-                "online": self._online_count(),
-                "active_rooms": len(room_list),
-                "boss_damage": self.boss_damage,
-                "pairs": pairs,
-                "featured": featured_payload,
-                "superlatives": self.superlatives,
-                "announcements": list(self.announcements)[-5:],
-                "leaderboard": self._build_leaderboard(10),
-            }
-        )
+        return {
+            "type": "screen_snapshot",
+            "online": self._online_count(),
+            "active_rooms": len(room_list),
+            "boss_damage": self.boss_damage,
+            "pairs": pairs,
+            "featured": featured_payload,
+            "superlatives": self.superlatives,
+            "announcements": list(self.announcements)[-5:],
+            "leaderboard": self._build_leaderboard(10),
+        }
+
+    def _build_screen_snapshot_json(self, now: float) -> str:
+        return _json_dumps(self._build_screen_snapshot_payload(now))
 
     def _miss_penalty_cfg(self, role: str) -> dict[str, Any]:
         fallback = _FALLBACK_RULES["miss_penalty"].get(role, _FALLBACK_RULES["miss_penalty"]["police"])
@@ -1799,15 +1831,13 @@ class ArenaHub:
         self._mark_leaderboard_dirty()
 
         spec_end_frame = _pack_frame(
-            _json_dumps(
-                {
-                    "type": "spectate_end",
-                    "room_id": room.room_id,
-                    "winner_role": winner_role,
-                    "reason": reason,
-                    "elapsed_sec": round(elapsed, 2),
-                }
-            )
+            {
+                "type": "spectate_end",
+                "room_id": room.room_id,
+                "winner_role": winner_role,
+                "reason": reason,
+                "elapsed_sec": round(elapsed, 2),
+            }
         )
         for spec_id in list(room.spectators):
             spec_sess = self.players.get(spec_id)
@@ -1851,7 +1881,7 @@ class ArenaHub:
         if extra:
             item.update(extra)
         self.announcements.append(item)
-        frame = _pack_frame(_json_dumps(item))
+        frame = _pack_frame(item)
         for pid in list(self._connected_humans):
             sess = self.players.get(pid)
             if sess is not None and sess.ws is not None:
@@ -2075,17 +2105,15 @@ class ArenaHub:
                         room.police_pos = max(0.0, room.police_pos - knockback_m)
 
         chaos_frame = _pack_frame(
-            _json_dumps(
-                {
-                    "type": "chaos_event",
-                    "room_id": room.room_id,
-                    "by": "police" if is_police else "thief",
-                    "card_id": card_id,
-                    "blocked_by_shield": blocked_by_shield,
-                    "caster_active_card": caster_session.active_card if caster_session is not None else None,
-                    "caster_active_stock": caster_session.active_stock if caster_session is not None else 0,
-                }
-            )
+            {
+                "type": "chaos_event",
+                "room_id": room.room_id,
+                "by": "police" if is_police else "thief",
+                "card_id": card_id,
+                "blocked_by_shield": blocked_by_shield,
+                "caster_active_card": caster_session.active_card if caster_session is not None else None,
+                "caster_active_stock": caster_session.active_stock if caster_session is not None else 0,
+            }
         )
         for target_id in (room.police_id, room.thief_id, *room.spectators):
             t_sess = self.players.get(target_id)
@@ -2289,7 +2317,7 @@ class ArenaHub:
                 finished_ids.append(room_id)
                 continue
 
-            tick_frame = _pack_frame(self._build_room_tick_json(room, now))
+            tick_frame = _pack_frame(self._build_room_tick_payload(room, now))
             if p_sess is not None:
                 self._enqueue(p_sess, tick_frame, droppable=True)
             if t_sess is not None:
@@ -2308,7 +2336,7 @@ class ArenaHub:
 
         # ~2.5 Hz panoramic snapshot to connected big screens
         if (self._tick_count % 2) == 0 and self.screens:
-            screen_frame = _pack_frame(self._build_screen_snapshot_json(now))
+            screen_frame = _pack_frame(self._build_screen_snapshot_payload(now))
             for screen in list(self.screens.values()):
                 self._enqueue(screen, screen_frame, droppable=True)
 
@@ -2368,8 +2396,8 @@ class ArenaHub:
         self.messages_in += 1
         self.bytes_in += raw_bytes if raw_bytes is not None else _utf8_len(raw_text)
         try:
-            msg = json.loads(raw_text)
-        except json.JSONDecodeError:
+            msg = _json_loads(raw_text)
+        except (json.JSONDecodeError, ValueError):
             return conn_player_id
         if not isinstance(msg, dict):
             return conn_player_id
@@ -3039,17 +3067,15 @@ class ArenaHub:
 
                 if word_done:
                     word_frame = _pack_frame(
-                        _json_dumps(
-                            {
-                                "type": "word_event",
-                                "room_id": room.room_id,
-                                "by": role,
-                                "police_pos": round(room.police_pos, 2),
-                                "thief_pos": round(room.thief_pos, 2),
-                                "police_hits": room.police_hits,
-                                "thief_hits": room.thief_hits,
-                            }
-                        )
+                        {
+                            "type": "word_event",
+                            "room_id": room.room_id,
+                            "by": role,
+                            "police_pos": round(room.police_pos, 2),
+                            "thief_pos": round(room.thief_pos, 2),
+                            "police_hits": room.police_hits,
+                            "thief_hits": room.thief_hits,
+                        }
                     )
                     for target_id in (room.police_id, room.thief_id, *room.spectators):
                         t_sess = self.players.get(target_id)
@@ -3609,7 +3635,7 @@ class ArenaHub:
         screen = ScreenClient(client_id=cid, ws=ws)
         self.screens[cid] = screen
         self._start_writer(screen)
-        self._enqueue(screen, self._build_screen_snapshot_json(time.monotonic()), droppable=False)
+        self._enqueue(screen, _pack_frame(self._build_screen_snapshot_payload(time.monotonic())), droppable=False)
         try:
             while True:
                 raw_text = await ws.receive_text()
@@ -3997,7 +4023,7 @@ class ArenaHub:
             return False
         self.announcements.clear()
         self.announcements.extend(kept)
-        frame = _pack_frame(_json_dumps({"type": "announcement_revoke", "id": announcement_id}))
+        frame = _pack_frame({"type": "announcement_revoke", "id": announcement_id})
         for pid in list(self._connected_humans):
             sess = self.players.get(pid)
             if sess is not None and sess.ws is not None:
@@ -4009,7 +4035,7 @@ class ArenaHub:
     def clear_announcements(self) -> int:
         removed = len(self.announcements)
         self.announcements.clear()
-        frame = _pack_frame(_json_dumps({"type": "announcement_revoke", "clear_all": True}))
+        frame = _pack_frame({"type": "announcement_revoke", "clear_all": True})
         for pid in list(self._connected_humans):
             sess = self.players.get(pid)
             if sess is not None and sess.ws is not None:

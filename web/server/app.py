@@ -226,7 +226,8 @@ def create_app(
         openapi_url=None,
     )
 
-    app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
+    if os.environ.get("DISABLE_APP_GZIP", "").strip().lower() not in ("1", "true", "yes"):
+        app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_parse_cors_origins(),

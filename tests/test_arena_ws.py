@@ -1679,3 +1679,32 @@ def test_p0_writer_batch_drain_bytes_and_priority() -> None:
         assert "p_burst" not in hub._connected_humans
 
     asyncio.run(_run())
+
+
+def test_json_helpers_pack_frame_and_public_config_bytes() -> None:
+    import pytest
+    from web.server.arena_hub import _json_loads, _pack_frame
+
+    ascii_payload = {"type": "ping", "seq": 7}
+    ascii_text, ascii_len = _pack_frame(ascii_payload)
+    assert ascii_len == len(ascii_text.encode("utf-8"))
+    assert _json_loads(ascii_text) == ascii_payload
+
+    zh_payload = {"type": "notice", "msg": "厚德大道"}
+    zh_text, zh_len = _pack_frame(zh_payload)
+    assert zh_len == len(zh_text.encode("utf-8"))
+    assert zh_len > len(zh_text)
+    assert _json_loads(zh_text.encode("utf-8")) == zh_payload
+
+    str_frame, str_len = _pack_frame(zh_text)
+    assert str_frame == zh_text
+    assert str_len == zh_len
+
+    with pytest.raises((json.JSONDecodeError, ValueError)):
+        _json_loads("{bad json")
+
+    hub = ArenaHub()
+    cfg_bytes = hub.get_public_config_bytes()
+    assert isinstance(cfg_bytes, bytes)
+    parsed = _json_loads(cfg_bytes)
+    assert "rules" in parsed and "cards" in parsed and "shop" in parsed

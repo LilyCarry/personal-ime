@@ -1,10 +1,12 @@
-import { roundRectPath } from './primitives.js?v=2';
+import { roundRectPath } from './primitives.js?v=3';
 import { createTrackSpline } from './spline.js?v=2';
 import {
   draw25DTree,
   drawClockTower,
   drawRoadSign,
   drawMeiLake,
+  drawMeiLakeStatic,
+  drawMeiLakeAnimated,
   drawLibrary,
   drawTeachingBuilding,
   drawFinishArchPillar,
@@ -12,7 +14,7 @@ import {
   drawStreetLamp,
   drawCampusBench,
   drawFlowerbed
-} from './landmarks.js?v=3';
+} from './landmarks.js?v=4';
 
 const landmarkRegistry = new Map();
 
@@ -63,6 +65,41 @@ export function createMapAdapter(mapConfig, themeConfig) {
   const finishS = typeof finishCfg.spline_s === 'number' ? finishCfg.spline_s : 0.94;
   const finishLabel = finishCfg.label || '终点 80m';
   const renderMode = mapConfig.render_mode || (mapConfig.background_image ? 'image' : 'vector');
+  const roadHalf = world.road_half_width || 38;
+  const curbW = world.curb_width || 9;
+  const finPt = spline.sampleAt(finishS);
+  const pillarOffset = roadHalf + 6;
+  const p1x = finPt.x - finPt.nx * pillarOffset;
+  const p1y = finPt.y - finPt.ny * pillarOffset;
+  const p2x = finPt.x + finPt.nx * pillarOffset;
+  const p2y = finPt.y + finPt.ny * pillarOffset;
+
+  const chevronPts = [];
+  [finishS - 0.042, finishS - 0.022].forEach((sVal) => {
+    if (sVal > 0.05) {
+      chevronPts.push(spline.sampleAt(sVal));
+    }
+  });
+
+  const lampOffset = roadHalf + curbW + 7;
+  const lampPositions = [];
+  (mapConfig.lamps || []).forEach((l) => {
+    let lx = l.x;
+    let ly = l.y;
+    if (typeof l.s === 'number') {
+      const pt = spline.sampleAt(l.s);
+      const side = l.side === -1 ? -1 : 1;
+      lx = pt.x + pt.nx * lampOffset * side;
+      ly = pt.y + pt.ny * lampOffset * side;
+    }
+    if (typeof lx === 'number' && typeof ly === 'number') {
+      lampPositions.push({ x: lx, y: ly });
+    }
+  });
+
+  const TERRAIN_CACHE_PAD = 240;
+  let terrainCache = null;
+  let terrainCacheAttempted = false;
 
   let bgImage = null;
   let bgLoaded = false;
@@ -294,8 +331,31 @@ export function createMapAdapter(mapConfig, themeConfig) {
     ctx.restore();
   }
 
-  function drawCheckeredFinishLine(ctx, timeSec) {
-    const roadHalf = world.road_half_width || 38;
+  function drawFinishChevrons(ctx, timeSec) {
+    if (!chevronPts.length) return;
+    const pulse = 0.55 + 0.35 * Math.sin((timeSec || 0) * 5.0);
+    const prevAlpha = ctx.globalAlpha;
+    ctx.strokeStyle = '#FACC15';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = prevAlpha * pulse;
+    for (let i = 0; i < chevronPts.length; i++) {
+      const apt = chevronPts[i];
+      ctx.save();
+      ctx.translate(apt.x, apt.y);
+      ctx.rotate(apt.angle);
+      ctx.beginPath();
+      ctx.moveTo(-6, -12);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(-6, 12);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.globalAlpha = prevAlpha;
+  }
+
+  function drawFinishLineStatic(ctx) {
     const bandW = (roadHalf - 2) * 2;
     const rows = 8;
     const cols = 3;
@@ -303,27 +363,6 @@ export function createMapAdapter(mapConfig, themeConfig) {
     const cellW = 7.5;
     const totalW = cellW * cols;
 
-    // Animated directional chevrons on asphalt guiding toward the finish line
-    const pulse = 0.55 + 0.35 * Math.sin((timeSec || 0) * 5.0);
-    [finishS - 0.042, finishS - 0.022].forEach((sVal) => {
-      if (sVal <= 0.05) return;
-      const apt = spline.sampleAt(sVal);
-      ctx.save();
-      ctx.translate(apt.x, apt.y);
-      ctx.rotate(apt.angle);
-      ctx.strokeStyle = `rgba(250, 204, 21, ${pulse.toFixed(2)})`;
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-6, -12);
-      ctx.lineTo(6, 0);
-      ctx.lineTo(-6, 12);
-      ctx.stroke();
-      ctx.restore();
-    });
-
-    const finPt = spline.sampleAt(finishS);
     ctx.save();
     ctx.translate(finPt.x, finPt.y);
     ctx.rotate(finPt.angle);
@@ -341,14 +380,14 @@ export function createMapAdapter(mapConfig, themeConfig) {
     ctx.restore();
   }
 
-  function drawGround(ctx, timeSec) {
-    if (renderMode === 'image') {
-      drawImageTerrain(ctx, timeSec);
-      return;
-    }
+  function drawCheckeredFinishLine(ctx, timeSec) {
+    drawFinishChevrons(ctx, timeSec);
+    drawFinishLineStatic(ctx);
+  }
 
+  function drawStaticTerrain(ctx) {
     ctx.fillStyle = palette.ground;
-    ctx.fillRect(-240, -240, world.width + 480, world.height + 480);
+    ctx.fillRect(-TERRAIN_CACHE_PAD, -TERRAIN_CACHE_PAD, world.width + TERRAIN_CACHE_PAD * 2, world.height + TERRAIN_CACHE_PAD * 2);
 
     ctx.strokeStyle = palette.groundGrid;
     ctx.lineWidth = 1;
@@ -368,17 +407,10 @@ export function createMapAdapter(mapConfig, themeConfig) {
     drawPlazaAprons(ctx);
     drawLawns(ctx);
 
-    // Mei Lake sits in the ground terrain layer before road & vertical props
-    const items = getLandmarkItems();
-    items.forEach((item) => {
-      if (item.type === 'mei_lake') {
-        const drawer = landmarkRegistry.get('mei_lake');
-        if (drawer) drawer(ctx, item, spline, timeSec, palette, mapConfig);
-      }
+    // Mei Lake static base sits in the ground terrain layer before road & vertical props
+    meiLakeItems.forEach((item) => {
+      drawMeiLakeStatic(ctx, item, palette);
     });
-
-    const roadHalf = world.road_half_width || 38;
-    const curbW = world.curb_width || 9;
 
     ctx.save();
     ctx.translate(0, 8);
@@ -417,79 +449,129 @@ export function createMapAdapter(mapConfig, themeConfig) {
     drawCrosswalks(ctx, roadHalf);
     drawDistanceMarkers(ctx);
     drawStartLine(ctx, roadHalf);
-    drawCheckeredFinishLine(ctx, timeSec);
+    drawFinishLineStatic(ctx);
 
     (mapConfig.flowerbeds || []).forEach((fb) => {
       drawFlowerbed(ctx, fb, palette);
     });
   }
 
-  function getVerticalRenderables(timeSec) {
+  const landmarkItems = getLandmarkItems();
+  const meiLakeItems = landmarkItems.filter((item) => item.type === 'mei_lake');
+
+  function ensureTerrainCache() {
+    if (terrainCacheAttempted) return terrainCache;
+    terrainCacheAttempted = true;
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = world.width + TERRAIN_CACHE_PAD * 2;
+    c.height = world.height + TERRAIN_CACHE_PAD * 2;
+    const cacheCtx = c.getContext('2d');
+    if (!cacheCtx) return null;
+    cacheCtx.translate(TERRAIN_CACHE_PAD, TERRAIN_CACHE_PAD);
+    drawStaticTerrain(cacheCtx);
+    terrainCache = c;
+    return terrainCache;
+  }
+
+  function drawGround(ctx, timeSec) {
+    if (renderMode === 'image') {
+      drawImageTerrain(ctx, timeSec);
+      return;
+    }
+
+    const cached = ensureTerrainCache();
+    if (cached) {
+      ctx.drawImage(cached, -TERRAIN_CACHE_PAD, -TERRAIN_CACHE_PAD);
+    } else {
+      drawStaticTerrain(ctx);
+    }
+
+    // Dynamic overlays only: Mei Lake shimmers/lily pads and finish-line chevrons
+    for (let i = 0; i < meiLakeItems.length; i++) {
+      drawMeiLakeAnimated(ctx, meiLakeItems[i], timeSec, palette);
+    }
+    drawFinishChevrons(ctx, timeSec);
+  }
+
+  function getVerticalRenderables(timeSec, bounds = null) {
     if (renderMode === 'image') return [];
 
-    const list = [];
-    const roadHalf = world.road_half_width || 38;
-    const curbW = world.curb_width || 9;
+    const hasBounds = bounds
+      && Number.isFinite(bounds.minX)
+      && Number.isFinite(bounds.maxX)
+      && Number.isFinite(bounds.minY)
+      && Number.isFinite(bounds.maxY);
+    const margin = 180;
+    const minX = hasBounds ? bounds.minX - margin : -Infinity;
+    const maxX = hasBounds ? bounds.maxX + margin : Infinity;
+    const minY = hasBounds ? bounds.minY - margin : -Infinity;
+    const maxY = hasBounds ? bounds.maxY + margin : Infinity;
+    const inBounds = (x, y) => !hasBounds || (x >= minX && x <= maxX && y >= minY && y <= maxY);
 
-    getLandmarkItems().forEach((item) => {
-      if (item.type === 'mei_lake' || item.type === 'finish_arch') return;
+    const list = [];
+
+    for (let i = 0; i < landmarkItems.length; i++) {
+      const item = landmarkItems[i];
+      if (item.type === 'mei_lake' || item.type === 'finish_arch') continue;
       const drawer = landmarkRegistry.get(item.type);
-      if (!drawer) return;
+      if (!drawer) continue;
+      const ix = Number(item.x) || 0;
+      const iy = Number(item.y) || 0;
+      if (!inBounds(ix, iy)) continue;
       list.push({
-        sortY: Number(item.y) || 0,
+        sortY: iy,
         draw: (c) => drawer(c, item, spline, timeSec, palette, mapConfig)
       });
-    });
+    }
 
     // Decoupled finish arch back & front curb pillars sorted by their own base Y
-    const finPt = spline.sampleAt(finishS);
-    const pillarOffset = roadHalf + 6;
-    const p1x = finPt.x - finPt.nx * pillarOffset;
-    const p1y = finPt.y - finPt.ny * pillarOffset;
-    const p2x = finPt.x + finPt.nx * pillarOffset;
-    const p2y = finPt.y + finPt.ny * pillarOffset;
-    list.push({ sortY: p1y, draw: (c) => drawFinishArchPillar(c, p1x, p1y, palette) });
-    list.push({ sortY: p2y, draw: (c) => drawFinishArchPillar(c, p2x, p2y, palette) });
+    if (inBounds(p1x, p1y)) {
+      list.push({ sortY: p1y, draw: (c) => drawFinishArchPillar(c, p1x, p1y, palette) });
+    }
+    if (inBounds(p2x, p2y)) {
+      list.push({ sortY: p2y, draw: (c) => drawFinishArchPillar(c, p2x, p2y, palette) });
+    }
 
-    (mapConfig.trees || []).forEach((t) => {
+    const trees = mapConfig.trees || [];
+    for (let i = 0; i < trees.length; i++) {
+      const t = trees[i];
+      const tx = Number(t.x) || 0;
+      const ty = Number(t.y) || 0;
+      if (!inBounds(tx, ty)) continue;
       list.push({
-        sortY: Number(t.y) || 0,
+        sortY: ty,
         draw: (c) => draw25DTree(c, t.x, t.y, t.scale, palette, t.variant || 'green', timeSec)
       });
-    });
+    }
 
-    const lampOffset = roadHalf + curbW + 7;
-    (mapConfig.lamps || []).forEach((l) => {
-      let lx = l.x;
-      let ly = l.y;
-      if (typeof l.s === 'number') {
-        const pt = spline.sampleAt(l.s);
-        const side = l.side === -1 ? -1 : 1;
-        lx = pt.x + pt.nx * lampOffset * side;
-        ly = pt.y + pt.ny * lampOffset * side;
-      }
-      if (typeof lx === 'number' && typeof ly === 'number') {
-        list.push({
-          sortY: ly,
-          draw: (c) => drawStreetLamp(c, lx, ly, timeSec, palette)
-        });
-      }
-    });
-
-    (mapConfig.benches || []).forEach((b) => {
+    for (let i = 0; i < lampPositions.length; i++) {
+      const lp = lampPositions[i];
+      if (!inBounds(lp.x, lp.y)) continue;
       list.push({
-        sortY: Number(b.y) || 0,
+        sortY: lp.y,
+        draw: (c) => drawStreetLamp(c, lp.x, lp.y, timeSec, palette)
+      });
+    }
+
+    const benches = mapConfig.benches || [];
+    for (let i = 0; i < benches.length; i++) {
+      const b = benches[i];
+      const bx = Number(b.x) || 0;
+      const by = Number(b.y) || 0;
+      if (!inBounds(bx, by)) continue;
+      list.push({
+        sortY: by,
         draw: (c) => drawCampusBench(c, b.x, b.y, b.angle || 0, palette)
       });
-    });
+    }
 
     return list;
   }
 
   function drawOverhead(ctx, timeSec) {
     if (renderMode === 'image') return;
-    const finPt = spline.sampleAt(finishS);
-    drawFinishArchBanner(ctx, finPt, world.road_half_width || 38, timeSec, palette, finishLabel);
+    drawFinishArchBanner(ctx, finPt, roadHalf, timeSec, palette, finishLabel);
   }
 
   function drawImageTerrain(ctx, timeSec) {

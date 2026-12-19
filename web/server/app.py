@@ -17,12 +17,12 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Reques
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from profiler.rules_schema import export_catalog
-from web.server.arena_hub import SHOP_CATALOG, ArenaHub
+from web.server.arena_hub import ArenaHub
 from web.server.deepseek_client import analyze_typing_style_async, close_async_client
 from web.server.moderation import sanitize_text
 from web.server.storage import LeaderboardStorage
@@ -31,6 +31,30 @@ DEFAULT_STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 MAX_WS_FRAME_BYTES = 4096
 ADMIN_FAIL_MAX = 10
 ADMIN_FAIL_WINDOW_SEC = 60.0
+
+
+class CachedStaticFiles(StaticFiles):
+    """StaticFiles subclass applying immutable caching for versioned assets."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            qs = scope.get("query_string", b"")
+            has_v = False
+            if qs:
+                for part in qs.split(b"&"):
+                    if part.startswith(b"v=") or part == b"v":
+                        has_v = True
+                        break
+            if has_v:
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                norm_path = path.replace("\\", "/").lstrip("/")
+                if norm_path.startswith("arena/config/") and norm_path.endswith(".json"):
+                    response.headers["Cache-Control"] = "no-cache"
+                else:
+                    response.headers["Cache-Control"] = "public, max-age=300"
+        return response
 
 
 class AnalyzeRequest(BaseModel):
@@ -202,7 +226,7 @@ def create_app(
         openapi_url=None,
     )
 
-    app.add_middleware(GZipMiddleware, minimum_size=500)
+    app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_parse_cors_origins(),
@@ -241,8 +265,12 @@ def create_app(
         return arena_hub.get_stats()
 
     @app.get("/api/arena/public-config")
-    async def get_arena_public_config() -> dict[str, Any]:
-        return {"rules": arena_hub.rules, "cards": arena_hub.cards, "shop": SHOP_CATALOG}
+    async def get_arena_public_config() -> Response:
+        return Response(
+            content=arena_hub.get_public_config_bytes(),
+            media_type="application/json",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.websocket("/ws/arena")
     async def ws_arena_player(websocket: WebSocket) -> None:
@@ -512,7 +540,7 @@ def create_app(
                     "route": route,
                 },
             )
-        return FileResponse(target)
+        return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
     @app.get("/")
     async def serve_root_arena() -> Any:
@@ -550,7 +578,7 @@ def create_app(
     if resolved_static.is_dir():
         app.mount(
             "/static",
-            StaticFiles(directory=str(resolved_static)),
+            CachedStaticFiles(directory=str(resolved_static)),
             name="static",
         )
 

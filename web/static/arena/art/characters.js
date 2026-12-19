@@ -1,4 +1,4 @@
-import { roundRectPath, drawTag, drawBubble } from './primitives.js';
+import { roundRectPath, drawTag, drawBubble } from './primitives.js?v=3';
 
 function drawArticulatedLeg(c, hipX, hipY, footX, footY, kneeForward, inkColor) {
   const kneeX = (hipX + footX) * 0.5 + kneeForward;

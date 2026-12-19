@@ -38,6 +38,7 @@ MAX_PLAYER_WS = 500
 MAX_SCREEN_WS = 20
 RELIABLE_QUEUE_MAXSIZE = 64
 DROPPABLE_QUEUE_MAXSIZE = 16
+WRITER_BATCH_MAX = 16
 DEFAULT_MAX_WS_FRAME_BYTES = 4096
 INPUT_BUCKET_CAPACITY = 25.0
 INPUT_BUCKET_REFILL_PER_SEC = 18.0
@@ -266,8 +267,12 @@ def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _utf8_len(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
 def _pack_frame(text: str) -> tuple[str, int]:
-    return (text, len(text.encode("utf-8")))
+    return (text, _utf8_len(text))
 
 
 def _finite_float(val: Any, label: str) -> float:
@@ -459,6 +464,7 @@ class PlayerSession:
     lose_streak: int = 0
     rounds_since_ssr: int = 0
     passives: dict[str, int] = field(default_factory=dict)
+    speed_mul: float = 1.0
     active_card: str | None = None
     active_stock: int = 0
     queued_at: float = 0.0
@@ -589,6 +595,8 @@ class ArenaHub:
 
         self.players: dict[str, PlayerSession] = {}
         self.bots: dict[str, BotProfile] = {}
+        self._player_by_invite_code: dict[str, str] = {}
+        self._connected_humans: set[str] = set()
         self._rng = random.Random()
         self._bot_rng = random.Random()
         self.rooms: dict[str, MatchRoom] = {}
@@ -596,6 +604,7 @@ class ArenaHub:
         self.pending_challenges: dict[str, dict[str, float]] = {}
         self._challenge_pair_last_at: dict[tuple[str, str], float] = {}
         self._last_prune_at: float = 0.0
+        self._last_warmup_tick_at: float = 0.0
         self.screens: dict[str, ScreenClient] = {}
         self.announcements: deque[dict[str, Any]] = deque(maxlen=15)
         self._announcement_seq = 0
@@ -612,11 +621,16 @@ class ArenaHub:
         self.warmup_megaphone_text: str = "何意味"
 
         self._leaderboard_dirty = True
+        self._leaderboard_full_dirty = True
         self._leaderboard_cache_full: list[dict[str, Any]] = []
         self._leaderboard_cache_compact: list[dict[str, Any]] = []
         self._rank_by_id: dict[str, int] = {}
         self._lobby_snapshot_dirty = True
         self._lobby_snapshot_cache: tuple[str, int] | None = None
+        self._public_config_bytes: bytes | None = None
+        self._shared_fever_caster_max_mps: float = 6.75
+        self._shared_fever_opp_max_mps: float = 4.5
+        self._refresh_cached_config_params()
 
         self._tick_task: asyncio.Task[None] | None = None
         self._running = False
@@ -672,6 +686,7 @@ class ArenaHub:
                     pass
             session.writer_task = None
             session.ws = None
+        self._connected_humans.clear()
 
         for screen in list(self.screens.values()):
             if screen.writer_task and not screen.writer_task.done():
@@ -723,20 +738,37 @@ class ArenaHub:
         bound_ws = getattr(target, "ws", None)
         my_task = asyncio.current_task()
         unexpected_error = False
+
+        async def _send_batch(ws: WebSocket, batch: list[tuple[str, int]]) -> None:
+            for frame_text, frame_bytes in batch:
+                await ws.send_text(frame_text)
+                self.messages_out += 1
+                self.bytes_out += frame_bytes
+
         try:
             while True:
                 while target.reliable_queue or target.droppable_queue:
-                    if target.reliable_queue:
-                        text, byte_len = target.reliable_queue.popleft()
-                    else:
-                        text, byte_len = target.droppable_queue.popleft()
                     ws = getattr(target, "ws", None)
                     if ws is None:
                         break
+                    batch: list[tuple[str, int]] = []
+                    while len(batch) < WRITER_BATCH_MAX:
+                        if target.reliable_queue:
+                            batch.append(target.reliable_queue.popleft())
+                        elif target.droppable_queue:
+                            batch.append(target.droppable_queue.popleft())
+                        else:
+                            break
+                    if not batch:
+                        break
                     try:
-                        await asyncio.wait_for(ws.send_text(text), timeout=1.5)
-                        self.messages_out += 1
-                        self.bytes_out += byte_len
+                        if len(batch) == 1:
+                            text, byte_len = batch[0]
+                            await asyncio.wait_for(ws.send_text(text), timeout=1.5)
+                            self.messages_out += 1
+                            self.bytes_out += byte_len
+                        else:
+                            await asyncio.wait_for(_send_batch(ws, batch), timeout=1.5)
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -761,6 +793,7 @@ class ArenaHub:
                 if target.writer_task is my_task:
                     target.writer_task = None
                 if isinstance(target, PlayerSession):
+                    self._connected_humans.discard(target.player_id)
                     if target.player_id in self.match_queue:
                         self.match_queue.remove(target.player_id)
                     self._leave_spectate(target)
@@ -833,7 +866,7 @@ class ArenaHub:
 
         self._refresh_leaderboard_cache()
         keep_top = {
-            row["player_id"] for row in self._leaderboard_cache_full[:PRUNE_KEEP_TOP_LEADERBOARD]
+            row["player_id"] for row in self._leaderboard_cache_compact[:PRUNE_KEEP_TOP_LEADERBOARD]
         }
         removed = 0
         for pid in list(self.players.keys()):
@@ -845,6 +878,7 @@ class ArenaHub:
             if (now - sess.last_seen_at) <= OFFLINE_PRUNE_TTL_SEC:
                 continue
             self.players.pop(pid, None)
+            self._unindex_player(pid, sess)
             self.pending_challenges.pop(pid, None)
             if pid in self.match_queue:
                 self.match_queue.remove(pid)
@@ -852,6 +886,35 @@ class ArenaHub:
         if removed:
             self._mark_leaderboard_dirty()
         return removed
+
+    def _set_player_invite_code(self, sess: PlayerSession, code: str) -> None:
+        old_code = sess.invite_code
+        if old_code and old_code != code and self._player_by_invite_code.get(old_code) == sess.player_id:
+            self._player_by_invite_code.pop(old_code, None)
+        sess.invite_code = code
+        if code:
+            self._player_by_invite_code[code] = sess.player_id
+
+    def _unindex_player(self, player_id: str, sess: PlayerSession | None) -> None:
+        self._connected_humans.discard(player_id)
+        if sess is not None and sess.invite_code:
+            if self._player_by_invite_code.get(sess.invite_code) == player_id:
+                self._player_by_invite_code.pop(sess.invite_code, None)
+
+    def _refresh_cached_config_params(self) -> None:
+        self._public_config_bytes = None
+        fever_params = self._card_level1("shared_fever")
+        self._shared_fever_caster_max_mps = float(fever_params.get("caster_max_mps", 6.75))
+        self._shared_fever_opp_max_mps = float(fever_params.get("opp_max_mps", 4.5))
+        for sess in self.players.values():
+            self._refresh_speed_multiplier(sess)
+
+    def get_public_config_bytes(self) -> bytes:
+        if self._public_config_bytes is None:
+            self._public_config_bytes = _json_dumps(
+                {"rules": self.rules, "cards": self.cards, "shop": SHOP_CATALOG}
+            ).encode("utf-8")
+        return self._public_config_bytes
 
     def _card_level1(self, card_id: str) -> dict[str, Any]:
         card = self.cards_by_id.get(card_id)
@@ -879,7 +942,7 @@ class ArenaHub:
         self.bounty_win_streak = int(rogue_cfg.get("bounty_win_streak", 3))
 
     def _allocate_invite_code(self) -> str:
-        used = {p.invite_code for p in self.players.values() if p.invite_code}
+        used = self._player_by_invite_code
         for _ in range(64):
             code = str(self._rng.randint(1000, 9999))
             if code not in used:
@@ -895,10 +958,31 @@ class ArenaHub:
                 return code
 
     def _human_online_count(self) -> int:
-        return sum(1 for p in self.players.values() if p.ws is not None)
+        count = 0
+        stale: list[str] = []
+        for pid in self._connected_humans:
+            p = self.players.get(pid)
+            if p is not None and p.ws is not None and not p.is_bot:
+                count += 1
+            else:
+                stale.append(pid)
+        for pid in stale:
+            self._connected_humans.discard(pid)
+        return count
 
     def _named_human_count(self) -> int:
-        return sum(1 for p in self.players.values() if not p.is_bot and p.nickname and p.ws is not None)
+        count = 0
+        stale: list[str] = []
+        for pid in self._connected_humans:
+            p = self.players.get(pid)
+            if p is not None and p.ws is not None and not p.is_bot:
+                if p.nickname:
+                    count += 1
+            else:
+                stale.append(pid)
+        for pid in stale:
+            self._connected_humans.discard(pid)
+        return count
 
     def _bot_online_count(self) -> int:
         return sum(1 for p in self.players.values() if p.is_bot and p.bot_enabled)
@@ -1056,12 +1140,13 @@ class ArenaHub:
             sess = PlayerSession(
                 player_id=bot_id,
                 nickname=name,
-                invite_code=self._allocate_invite_code(),
+                invite_code="",
                 role_pref=role_pref,
                 status="idle",
                 is_bot=True,
                 bot_enabled=True,
             )
+            self._set_player_invite_code(sess, self._allocate_invite_code())
             self.bots[bot_id] = bot
             self.players[bot_id] = sess
             spawned += 1
@@ -1154,50 +1239,56 @@ class ArenaHub:
 
     def _mark_leaderboard_dirty(self) -> None:
         self._leaderboard_dirty = True
+        self._leaderboard_full_dirty = True
         self._lobby_snapshot_dirty = True
 
-    def _refresh_leaderboard_cache(self) -> None:
-        if not self._leaderboard_dirty:
-            return
-        ranked = sorted(
-            [p for p in self.players.values() if p.nickname],
-            key=lambda p: (-p.score, -p.wins, p.player_id),
-        )
-        full_rows: list[dict[str, Any]] = []
-        compact_rows: list[dict[str, Any]] = []
-        rank_by_id: dict[str, int] = {}
-        for idx, p in enumerate(ranked, start=1):
-            rank_by_id[p.player_id] = idx
-            status = p.status if self._is_session_active(p) else "offline"
-            base = {
-                "rank": idx,
-                "player_id": p.player_id,
-                "invite_code": p.invite_code,
-                "nickname": p.nickname,
-                "score": p.score,
-                "coins": p.coins,
-                "bounty_coins": p.bounty_coins,
-                "wins": p.wins,
-                "losses": p.losses,
-                "win_streak": p.win_streak,
-                "status": status,
-                "room_id": p.room_id,
-                "is_bot": p.is_bot,
-                "active_card": p.active_card,
-                "active_stock": p.active_stock,
-            }
-            compact_rows.append(base)
-            full_row = dict(base)
-            full_row["passives"] = dict(p.passives)
-            full_row["next_match_buffs"] = list(p.next_match_buffs)
-            full_rows.append(full_row)
-        self._rank_by_id = rank_by_id
-        self._leaderboard_cache_full = full_rows
-        self._leaderboard_cache_compact = compact_rows
-        self._leaderboard_dirty = False
+    def _refresh_leaderboard_cache(self, *, need_full: bool = False) -> None:
+        if self._leaderboard_dirty:
+            ranked = sorted(
+                [p for p in self.players.values() if p.nickname],
+                key=lambda p: (-p.score, -p.wins, p.player_id),
+            )
+            compact_rows: list[dict[str, Any]] = []
+            rank_by_id: dict[str, int] = {}
+            for idx, p in enumerate(ranked, start=1):
+                rank_by_id[p.player_id] = idx
+                status = p.status if self._is_session_active(p) else "offline"
+                compact_rows.append(
+                    {
+                        "rank": idx,
+                        "player_id": p.player_id,
+                        "invite_code": p.invite_code,
+                        "nickname": p.nickname,
+                        "score": p.score,
+                        "coins": p.coins,
+                        "bounty_coins": p.bounty_coins,
+                        "wins": p.wins,
+                        "losses": p.losses,
+                        "win_streak": p.win_streak,
+                        "status": status,
+                        "room_id": p.room_id,
+                        "is_bot": p.is_bot,
+                        "active_card": p.active_card,
+                        "active_stock": p.active_stock,
+                    }
+                )
+            self._rank_by_id = rank_by_id
+            self._leaderboard_cache_compact = compact_rows
+            self._leaderboard_dirty = False
+            self._leaderboard_full_dirty = True
+        if need_full and self._leaderboard_full_dirty:
+            full_rows: list[dict[str, Any]] = []
+            for base in self._leaderboard_cache_compact:
+                p = self.players.get(base["player_id"])
+                full_row = dict(base)
+                full_row["passives"] = dict(p.passives) if p is not None else {}
+                full_row["next_match_buffs"] = list(p.next_match_buffs) if p is not None else []
+                full_rows.append(full_row)
+            self._leaderboard_cache_full = full_rows
+            self._leaderboard_full_dirty = False
 
     def _build_leaderboard(self, limit: int = 30, *, compact: bool = False) -> list[dict[str, Any]]:
-        self._refresh_leaderboard_cache()
+        self._refresh_leaderboard_cache(need_full=not compact)
         rows = self._leaderboard_cache_compact if compact else self._leaderboard_cache_full
         return rows[:limit]
 
@@ -1209,18 +1300,6 @@ class ArenaHub:
     def _build_lobby_snapshot_frame(self) -> tuple[str, int]:
         if not self._lobby_snapshot_dirty and self._lobby_snapshot_cache is not None:
             return self._lobby_snapshot_cache
-        active_rooms_summary = [
-            {
-                "room_id": r.room_id,
-                "police": r.police_name,
-                "thief": r.thief_name,
-                "police_pos": round(r.police_pos, 2),
-                "thief_pos": round(r.thief_pos, 2),
-                "spectators": len(r.spectators),
-                "queued_challengers": len(r.challenger_queue),
-            }
-            for r in list(self.rooms.values())[:20]
-        ]
         raw = _json_dumps(
             {
                 "type": "lobby_snapshot",
@@ -1229,7 +1308,6 @@ class ArenaHub:
                 "queue_size": len(self.match_queue),
                 "boss_damage": self.boss_damage,
                 "leaderboard": self._build_leaderboard(30, compact=True),
-                "rooms": active_rooms_summary,
             }
         )
         frame = _pack_frame(raw)
@@ -1237,34 +1315,56 @@ class ArenaHub:
         self._lobby_snapshot_dirty = False
         return frame
 
+    def _broadcast_lobby_snapshot(self, *, mark_dirty: bool = False) -> None:
+        if mark_dirty:
+            self._lobby_snapshot_dirty = True
+        if not self._connected_humans:
+            return
+        recipients: list[PlayerSession] = []
+        stale: list[str] = []
+        for pid in self._connected_humans:
+            sess = self.players.get(pid)
+            if sess is None or sess.ws is None or sess.is_bot:
+                stale.append(pid)
+                continue
+            if sess.status in ("idle", "matching"):
+                recipients.append(sess)
+        for pid in stale:
+            self._connected_humans.discard(pid)
+        if not recipients:
+            return
+        lobby_frame = self._build_lobby_snapshot_frame()
+        for sess in recipients:
+            self._enqueue(sess, lobby_frame, droppable=True)
+
     def _build_lobby_snapshot_json(self) -> str:
         return self._build_lobby_snapshot_frame()[0]
 
     def _build_room_tick_json(self, room: MatchRoom, now: float) -> str:
         elapsed = max(0.0, now - room.started_at)
         remain = max(0.0, room.duration_sec - elapsed)
-        return _json_dumps(
-            {
-                "type": "room_tick",
-                "room_id": room.room_id,
-                "server_ts": round(now, 4),
-                "elapsed_sec": round(elapsed, 2),
-                "remain_sec": round(remain, 2),
-                "police_pos": round(room.police_pos, 2),
-                "thief_pos": round(room.thief_pos, 2),
-                "gap_m": round(room.thief_pos - room.police_pos, 2),
-                "police_key": room.police_last_key,
-                "thief_key": room.thief_last_key,
-                "police_hits": room.police_hits,
-                "thief_hits": room.thief_hits,
-                "shared_fever": now < room.shared_fever_until,
-                "police_debuff": room.police_debuff["id"] if room.police_debuff else None,
-                "thief_debuff": room.thief_debuff["id"] if room.thief_debuff else None,
-                "thief_stumble": bool(now < room.thief_miss_lock_until),
-                "thief_panic": int(room.thief_miss_streak),
-                "police_stumble": bool(now < room.police_miss_lock_until),
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "room_tick",
+            "room_id": room.room_id,
+            "remain_sec": round(remain, 2),
+            "police_pos": round(room.police_pos, 2),
+            "thief_pos": round(room.thief_pos, 2),
+            "police_key": room.police_last_key,
+            "thief_key": room.thief_last_key,
+            "police_hits": room.police_hits,
+            "thief_hits": room.thief_hits,
+            # Keep stumble/panic keys present as tests assert False/0 defaults.
+            "thief_stumble": bool(now < room.thief_miss_lock_until),
+            "thief_panic": int(room.thief_miss_streak),
+            "police_stumble": bool(now < room.police_miss_lock_until),
+        }
+        if now < room.shared_fever_until:
+            payload["shared_fever"] = True
+        if room.police_debuff:
+            payload["police_debuff"] = room.police_debuff["id"]
+        if room.thief_debuff:
+            payload["thief_debuff"] = room.thief_debuff["id"]
+        return _json_dumps(payload)
 
     def _build_screen_snapshot_json(self, now: float) -> str:
         room_list = list(self.rooms.values())
@@ -1354,9 +1454,7 @@ class ArenaHub:
         else:
             room.thief_miss_streak = 0
 
-    def _speed_multiplier(self, session: PlayerSession | None) -> float:
-        if session is None:
-            return 1.0
+    def _refresh_speed_multiplier(self, session: PlayerSession) -> float:
         bonus = 0.0
         for cid, lv in session.passives.items():
             card = self.cards_by_id.get(cid)
@@ -1364,7 +1462,13 @@ class ArenaHub:
                 continue
             lv_data = card.get("levels", {}).get(str(lv), {})
             bonus += float(lv_data.get("speed_bonus", 0.05))
-        return min(self.speed_multiplier_cap, 1.0 + bonus)
+        session.speed_mul = min(self.speed_multiplier_cap, 1.0 + bonus)
+        return session.speed_mul
+
+    def _speed_multiplier(self, session: PlayerSession | None) -> float:
+        if session is None:
+            return 1.0
+        return session.speed_mul
 
     def _start_room(
         self,
@@ -1724,6 +1828,8 @@ class ArenaHub:
 
         for bid in retiring_bot_ids:
             self.delete_bot(bid)
+        if self.warmup_triggered:
+            self._update_warmup_lifecycle(now)
 
     def _broadcast_announcement(
         self,
@@ -1746,8 +1852,9 @@ class ArenaHub:
             item.update(extra)
         self.announcements.append(item)
         frame = _pack_frame(_json_dumps(item))
-        for sess in list(self.players.values()):
-            if sess.ws is not None:
+        for pid in list(self._connected_humans):
+            sess = self.players.get(pid)
+            if sess is not None and sess.ws is not None:
                 self._enqueue(sess, frame, droppable=False)
         for screen in list(self.screens.values()):
             self._enqueue(screen, frame, droppable=False)
@@ -1827,6 +1934,7 @@ class ArenaHub:
                             session.passives.pop(replace_id, None)
                         if len(session.passives) < self.max_passive_slots:
                             session.passives[card_id] = 1
+                    self._refresh_speed_multiplier(session)
         session.pending_draft = None
         session.draft_deadline = 0.0
         session.status = "idle"
@@ -1861,7 +1969,6 @@ class ArenaHub:
         step = base_step
         role = "police" if is_police else "thief"
         in_fever = now < room.shared_fever_until
-        fever_params = self._card_level1("shared_fever") if in_fever else {}
         if in_fever:
             fever_dur = max(0.5, float(room.shared_fever_until - room.shared_fever_started_at))
             progress = max(0.0, min(1.0, (now - room.shared_fever_started_at) / fever_dur))
@@ -1878,8 +1985,8 @@ class ArenaHub:
                 step *= 0.65
 
         if in_fever:
-            caster_max_mps = float(fever_params.get("caster_max_mps", 6.75))
-            opp_max_mps = float(fever_params.get("opp_max_mps", 4.5))
+            caster_max_mps = self._shared_fever_caster_max_mps
+            opp_max_mps = self._shared_fever_opp_max_mps
             tick_cap = (caster_max_mps if room.shared_fever_caster == role else opp_max_mps) * self.tick_interval_sec
             used = room.fever_tick_police_m if is_police else room.fever_tick_thief_m
             budget = max(0.0, tick_cap - used)
@@ -2122,7 +2229,9 @@ class ArenaHub:
 
         self._tick_bots_lifecycle(now)
         self._try_matchmaking(now)
-        self._update_warmup_lifecycle(now)
+        if (now - self._last_warmup_tick_at) >= 1.0:
+            self._last_warmup_tick_at = now
+            self._update_warmup_lifecycle(now)
         self._maybe_fire_warmup_egg_bounty(now)
         if (now - self._last_prune_at) >= PRUNE_INTERVAL_SEC:
             self._last_prune_at = now
@@ -2194,13 +2303,8 @@ class ArenaHub:
             self.rooms.pop(rid, None)
 
         # 1 Hz lobby snapshot to idle/matching players
-        if (self._tick_count % 5) == 0 and self.players:
-            if self.rooms:
-                self._lobby_snapshot_dirty = True
-            lobby_frame = self._build_lobby_snapshot_frame()
-            for sess in list(self.players.values()):
-                if sess.ws is not None and sess.status in ("idle", "matching"):
-                    self._enqueue(sess, lobby_frame, droppable=True)
+        if (self._tick_count % 5) == 0 and self._connected_humans:
+            self._broadcast_lobby_snapshot(mark_dirty=bool(self.rooms))
 
         # ~2.5 Hz panoramic snapshot to connected big screens
         if (self._tick_count % 2) == 0 and self.screens:
@@ -2254,9 +2358,15 @@ class ArenaHub:
         )
         self._enqueue(target, payload, droppable=False)
 
-    async def handle_message(self, conn_player_id: str, raw_text: str) -> str:
+    async def handle_message(
+        self,
+        conn_player_id: str,
+        raw_text: str,
+        *,
+        raw_bytes: int | None = None,
+    ) -> str:
         self.messages_in += 1
-        self.bytes_in += len(raw_text.encode("utf-8"))
+        self.bytes_in += raw_bytes if raw_bytes is not None else _utf8_len(raw_text)
         try:
             msg = json.loads(raw_text)
         except json.JSONDecodeError:
@@ -2295,18 +2405,21 @@ class ArenaHub:
                     # Never allow a human connection to hijack or impersonate a bot session
                     join_guard_error = ("invalid_player_id", "该玩家编号不可使用")
                     if session is None:
-                        session = PlayerSession(player_id=conn_player_id, invite_code=self._allocate_invite_code())
+                        session = PlayerSession(player_id=conn_player_id)
+                        self._set_player_invite_code(session, self._allocate_invite_code())
                         self.players[conn_player_id] = session
                 else:
                     provided = str(msg.get("session_token", "")).strip()
                     if not provided or not secrets.compare_digest(provided, existing.session_token):
                         join_guard_error = ("session_token_mismatch", "会话凭证不匹配，已分配新连接")
                         if session is None:
-                            session = PlayerSession(player_id=conn_player_id, invite_code=self._allocate_invite_code())
+                            session = PlayerSession(player_id=conn_player_id)
+                            self._set_player_invite_code(session, self._allocate_invite_code())
                             self.players[conn_player_id] = session
                     else:
                         # Rebind socket to persistent player_id (mid-match reconnect recovery)
                         old_conn = self.players.pop(conn_player_id, None)
+                        self._unindex_player(conn_player_id, old_conn)
                         old_ws = existing.ws
                         if old_conn is not None:
                             new_ws = old_conn.ws
@@ -2315,6 +2428,8 @@ class ArenaHub:
                             old_conn.writer_task = None
                             old_conn.ws = None
                             existing.ws = new_ws
+                            if new_ws is not None and not existing.is_bot:
+                                self._connected_humans.add(existing.player_id)
                             self._start_writer(existing)
                             if old_ws is not None and old_ws is not new_ws:
                                 try:
@@ -2326,16 +2441,27 @@ class ArenaHub:
             elif requested_pid != conn_player_id and session is not None:
                 # Migrate newly opened conn_* session onto client's persistent player_id
                 self.players.pop(conn_player_id, None)
+                self._connected_humans.discard(conn_player_id)
+                old_code = session.invite_code
                 session.player_id = requested_pid
                 self.players[requested_pid] = session
+                if old_code:
+                    self._player_by_invite_code[old_code] = requested_pid
+                if session.ws is not None and not session.is_bot:
+                    self._connected_humans.add(requested_pid)
                 conn_player_id = requested_pid
             elif session is None:
-                session = PlayerSession(player_id=requested_pid, invite_code=self._allocate_invite_code())
+                session = PlayerSession(player_id=requested_pid)
+                self._set_player_invite_code(session, self._allocate_invite_code())
                 self.players[requested_pid] = session
                 conn_player_id = requested_pid
 
             if not session.invite_code:
-                session.invite_code = self._allocate_invite_code()
+                self._set_player_invite_code(session, self._allocate_invite_code())
+            else:
+                self._player_by_invite_code[session.invite_code] = session.player_id
+            if session.ws is not None and not session.is_bot:
+                self._connected_humans.add(session.player_id)
 
             nickname_blocked = False
             nickname_adjusted = False
@@ -2546,6 +2672,7 @@ class ArenaHub:
 
         if mtype == "reset_deck":
             session.passives.clear()
+            session.speed_mul = 1.0
             session.active_card = None
             session.active_stock = 0
             self._enqueue(
@@ -2650,13 +2777,8 @@ class ArenaHub:
                 return conn_player_id
             target: PlayerSession | None = None
             if target_code:
-                for p in self.players.values():
-                    if p.invite_code == target_code:
-                        if self._is_session_active(p):
-                            target = p
-                            break
-                        if target is None:
-                            target = p
+                mapped_pid = self._player_by_invite_code.get(target_code)
+                target = self.players.get(mapped_pid) if mapped_pid else None
             else:
                 if target_id == session.player_id:
                     self._enqueue(
@@ -3393,10 +3515,7 @@ class ArenaHub:
                 self._broadcast_announcement(kind, s_name, txt, extra=extra)
                 if push_lobby:
                     self._mark_leaderboard_dirty()
-                    lobby_frame = self._build_lobby_snapshot_frame()
-                    for sess in list(self.players.values()):
-                        if sess.ws is not None and sess.status in ("idle", "matching"):
-                            self._enqueue(sess, lobby_frame, droppable=True)
+                    self._broadcast_lobby_snapshot()
             return conn_player_id
 
         return conn_player_id
@@ -3416,11 +3535,13 @@ class ArenaHub:
         conn_id = "conn_" + uuid.uuid4().hex[:10]
         session = PlayerSession(
             player_id=conn_id,
-            invite_code=self._allocate_invite_code(),
+            invite_code="",
             ws=ws,
             last_seen_at=time.monotonic(),
         )
+        self._set_player_invite_code(session, self._allocate_invite_code())
         self.players[conn_id] = session
+        self._connected_humans.add(conn_id)
         self._start_writer(session)
         self.peak_online = max(self.peak_online, self._online_count())
 
@@ -3428,10 +3549,14 @@ class ArenaHub:
         try:
             while True:
                 raw_text = await ws.receive_text()
-                if len(raw_text) > max_frame_bytes or len(raw_text.encode("utf-8")) > max_frame_bytes:
+                if len(raw_text) > max_frame_bytes:
                     await self._safe_close_ws(ws, code=1009)
                     break
-                active_id = await self.handle_message(active_id, raw_text)
+                raw_bytes = _utf8_len(raw_text)
+                if raw_bytes > max_frame_bytes:
+                    await self._safe_close_ws(ws, code=1009)
+                    break
+                active_id = await self.handle_message(active_id, raw_text, raw_bytes=raw_bytes)
         except WebSocketDisconnect:
             pass
         except Exception:
@@ -3449,18 +3574,23 @@ class ArenaHub:
             session.writer_task.cancel()
         session.writer_task = None
         session.ws = None
-        session.last_seen_at = time.monotonic()
+        self._connected_humans.discard(player_id)
+        now = time.monotonic()
+        session.last_seen_at = now
         if player_id in self.match_queue:
             self.match_queue.remove(player_id)
         self._leave_spectate(session)
         self.pending_challenges.pop(player_id, None)
         if session.room_id and session.room_id in self.rooms:
-            session.disconnected_at = time.monotonic()
+            session.disconnected_at = now
             session.status = "offline"
         else:
             session.status = "offline"
             if player_id.startswith("conn_") and not session.nickname and not session.is_bot:
                 self.players.pop(player_id, None)
+                self._unindex_player(player_id, session)
+        if self.warmup_triggered and not session.is_bot:
+            self._update_warmup_lifecycle(now)
         self._mark_leaderboard_dirty()
 
     async def handle_screen_ws(
@@ -3483,7 +3613,7 @@ class ArenaHub:
         try:
             while True:
                 raw_text = await ws.receive_text()
-                if len(raw_text) > max_frame_bytes or len(raw_text.encode("utf-8")) > max_frame_bytes:
+                if len(raw_text) > max_frame_bytes or _utf8_len(raw_text) > max_frame_bytes:
                     await self._safe_close_ws(ws, code=1009)
                     break
         except WebSocketDisconnect:
@@ -3606,12 +3736,13 @@ class ArenaHub:
             sess = PlayerSession(
                 player_id=bot_id,
                 nickname=bot_name,
-                invite_code=self._allocate_invite_code(),
+                invite_code="",
                 role_pref=clean_role,
                 status="idle",
                 is_bot=True,
                 bot_enabled=True,
             )
+            self._set_player_invite_code(sess, self._allocate_invite_code())
             self.bots[bot_id] = bot
             self.players[bot_id] = sess
             created.append(self._bot_to_dict(bot))
@@ -3668,6 +3799,7 @@ class ArenaHub:
             self.match_queue.remove(bot_id)
         self.pending_challenges.pop(bot_id, None)
         sess = self.players.pop(bot_id, None)
+        self._unindex_player(bot_id, sess)
         if sess is not None:
             self._leave_spectate(sess)
             if sess.room_id and sess.room_id in self.rooms:
@@ -3801,10 +3933,7 @@ class ArenaHub:
 
     def _broadcast_lobby_snapshot_now(self) -> None:
         self._mark_leaderboard_dirty()
-        lobby_frame = self._build_lobby_snapshot_frame()
-        for sess in list(self.players.values()):
-            if sess.ws is not None and sess.status in ("idle", "matching"):
-                self._enqueue(sess, lobby_frame, droppable=True)
+        self._broadcast_lobby_snapshot()
 
     def preview_warmup_all_events(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -3869,8 +3998,9 @@ class ArenaHub:
         self.announcements.clear()
         self.announcements.extend(kept)
         frame = _pack_frame(_json_dumps({"type": "announcement_revoke", "id": announcement_id}))
-        for sess in list(self.players.values()):
-            if sess.ws is not None:
+        for pid in list(self._connected_humans):
+            sess = self.players.get(pid)
+            if sess is not None and sess.ws is not None:
                 self._enqueue(sess, frame, droppable=False)
         for screen in list(self.screens.values()):
             self._enqueue(screen, frame, droppable=False)
@@ -3880,8 +4010,9 @@ class ArenaHub:
         removed = len(self.announcements)
         self.announcements.clear()
         frame = _pack_frame(_json_dumps({"type": "announcement_revoke", "clear_all": True}))
-        for sess in list(self.players.values()):
-            if sess.ws is not None:
+        for pid in list(self._connected_humans):
+            sess = self.players.get(pid)
+            if sess is not None and sess.ws is not None:
                 self._enqueue(sess, frame, droppable=False)
         for screen in list(self.screens.values()):
             self._enqueue(screen, frame, droppable=False)
@@ -3926,10 +4057,7 @@ class ArenaHub:
                 ),
                 droppable=False,
             )
-        lobby_frame = self._build_lobby_snapshot_frame()
-        for p in list(self.players.values()):
-            if p.ws is not None and p.status in ("idle", "matching"):
-                self._enqueue(p, lobby_frame, droppable=True)
+        self._broadcast_lobby_snapshot()
 
     def update_player(self, player_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         sess = self.players.get(player_id)
@@ -3955,6 +4083,7 @@ class ArenaHub:
             sess.win_streak = max(0, int(updates["win_streak"]))
         if updates.get("reset_deck"):
             sess.passives.clear()
+            sess.speed_mul = 1.0
             sess.active_card = None
             sess.active_stock = 0
         if "passives" in updates and isinstance(updates["passives"], dict):
@@ -3976,6 +4105,7 @@ class ArenaHub:
                 if len(new_passives) >= max_slots:
                     break
             sess.passives = new_passives
+            self._refresh_speed_multiplier(sess)
         if "active_card" in updates:
             raw_active = updates["active_card"]
             cid = str(raw_active).strip() if raw_active is not None else ""
@@ -4038,6 +4168,7 @@ class ArenaHub:
         sess = self.players.pop(player_id, None)
         if sess is None:
             return False
+        self._unindex_player(player_id, sess)
         if player_id in self.match_queue:
             self.match_queue.remove(player_id)
         self._leave_spectate(sess)
@@ -4081,6 +4212,7 @@ class ArenaHub:
             sess = self.players[pid]
             if sess.ws is None and not (keep_bots and sess.is_bot):
                 self.players.pop(pid, None)
+                self._unindex_player(pid, sess)
                 self.pending_challenges.pop(pid, None)
                 removed += 1
             else:
@@ -4094,6 +4226,7 @@ class ArenaHub:
                 sess.lose_streak = 0
                 sess.rounds_since_ssr = 0
                 sess.passives.clear()
+                sess.speed_mul = 1.0
                 sess.active_card = None
                 sess.active_stock = 0
                 sess.pending_draft = None
@@ -4102,9 +4235,10 @@ class ArenaHub:
                 if sess.status == "drafting":
                     sess.status = "idle"
         self._mark_leaderboard_dirty()
-        lobby_frame = self._build_lobby_snapshot_frame()
-        for sess in list(self.players.values()):
-            if sess.ws is not None:
+        lobby_recipients: list[PlayerSession] = []
+        for pid in list(self._connected_humans):
+            sess = self.players.get(pid)
+            if sess is not None and sess.ws is not None:
                 self._enqueue(
                     sess,
                     _json_dumps(
@@ -4126,7 +4260,11 @@ class ArenaHub:
                     droppable=False,
                 )
                 if sess.status in ("idle", "matching"):
-                    self._enqueue(sess, lobby_frame, droppable=True)
+                    lobby_recipients.append(sess)
+        if lobby_recipients:
+            lobby_frame = self._build_lobby_snapshot_frame()
+            for sess in lobby_recipients:
+                self._enqueue(sess, lobby_frame, droppable=True)
         return {"removed": removed, "remaining": len(self.players)}
 
     def get_config(self) -> dict[str, Any]:
@@ -4205,6 +4343,7 @@ class ArenaHub:
                 raise ValueError(f"levels for card {cid} must be a dict")
         self.cards = copy.deepcopy(cards_list)
         self.cards_by_id = {str(c["id"]): c for c in self.cards}
+        self._refresh_cached_config_params()
         persisted = self._persist_json("cards.json", {"version": "1.0.0", "cards": self.cards}) if persist else False
         return {"cards": self.cards, "persisted": persisted}
 
@@ -4240,6 +4379,7 @@ class ArenaHub:
 
         self.rules = copy.deepcopy(new_rules)
         self._apply_rules_attrs()
+        self._refresh_cached_config_params()
         persisted = self._persist_json("rules.json", self.rules) if persist else False
         return {"rules": self.rules, "persisted": persisted}
 
@@ -4249,6 +4389,7 @@ class ArenaHub:
         self.cards_by_id = {str(c["id"]): c for c in self.cards}
         self.drop_rates = copy.deepcopy(self._default_drop_rates)
         self._apply_rules_attrs()
+        self._refresh_cached_config_params()
         persisted = False
         if persist:
             p1 = self._persist_json("rules.json", self.rules)

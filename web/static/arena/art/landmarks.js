@@ -1,4 +1,4 @@
-import { roundRectPath, drawTag } from './primitives.js';
+import { roundRectPath, drawTag } from './primitives.js?v=3';
 
 function resolveLandmarkArgs(arg2, arg3, arg4, arg5, arg6, arg7, defaultLabel, hasTime) {
   if (arg2 && typeof arg2 === 'object') {
@@ -306,8 +306,8 @@ export function drawRoadSign(c, lmOrX, palOrY, scale, palette, label) {
   c.restore();
 }
 
-export function drawMeiLake(c, lmOrX, tOrY, palOrTime, scale, palette, label) {
-  const args = resolveLandmarkArgs(lmOrX, tOrY, palOrTime, scale, palette, label, '眉湖', true);
+export function drawMeiLakeStatic(c, lmOrX, palOrY, scale, palette, label) {
+  const args = resolveLandmarkArgs(lmOrX, palOrY, scale, palette, label, null, '眉湖', false);
   const pal = args.pal;
   const ink = pal.ink || '#18181B';
   const s = args.scale;
@@ -361,6 +361,54 @@ export function drawMeiLake(c, lmOrX, tOrY, palOrTime, scale, palette, label) {
   }
   c.restore();
 
+  // Soft water reflection under arch bridge
+  c.fillStyle = 'rgba(245, 158, 11, 0.28)';
+  c.beginPath();
+  c.ellipse(0, 34, 24, 6, 0, 0, Math.PI * 2);
+  c.fill();
+
+  // Orange 2.5D arch bridge with railings
+  c.fillStyle = '#F59E0B';
+  c.strokeStyle = ink;
+  c.lineWidth = 2;
+  c.beginPath();
+  c.moveTo(-28, 25);
+  c.quadraticCurveTo(0, 4, 28, 25);
+  c.lineTo(28, 35);
+  c.quadraticCurveTo(0, 16, -28, 35);
+  c.closePath();
+  c.fill();
+  c.stroke();
+
+  // Bridge handrails
+  c.strokeStyle = ink;
+  c.lineWidth = 1.8;
+  c.beginPath();
+  c.moveTo(-26, 20);
+  c.quadraticCurveTo(0, 0, 26, 20);
+  c.stroke();
+  [-24, -12, 0, 12, 24].forEach((rx) => {
+    const tNorm = rx / 26;
+    const ry = 20 - (1 - tNorm * tNorm) * 10;
+    c.beginPath();
+    c.moveTo(rx, ry);
+    c.lineTo(rx, ry + 6);
+    c.stroke();
+  });
+
+  c.restore();
+}
+
+export function drawMeiLakeAnimated(c, lmOrX, tOrY, palOrTime, scale, palette, label) {
+  const args = resolveLandmarkArgs(lmOrX, tOrY, palOrTime, scale, palette, label, '眉湖', true);
+  const pal = args.pal;
+  const ink = pal.ink || '#18181B';
+  const s = args.scale;
+
+  c.save();
+  c.translate(args.x, args.y);
+  c.scale(s, s);
+
   // Animated water shimmer lines
   c.strokeStyle = '#E0F2FE';
   c.lineWidth = 2;
@@ -402,43 +450,14 @@ export function drawMeiLake(c, lmOrX, tOrY, palOrTime, scale, palette, label) {
     }
   });
 
-  // Soft water reflection under arch bridge
-  c.fillStyle = 'rgba(245, 158, 11, 0.28)';
-  c.beginPath();
-  c.ellipse(0, 34, 24, 6, 0, 0, Math.PI * 2);
-  c.fill();
-
-  // Orange 2.5D arch bridge with railings
-  c.fillStyle = '#F59E0B';
-  c.strokeStyle = ink;
-  c.lineWidth = 2;
-  c.beginPath();
-  c.moveTo(-28, 25);
-  c.quadraticCurveTo(0, 4, 28, 25);
-  c.lineTo(28, 35);
-  c.quadraticCurveTo(0, 16, -28, 35);
-  c.closePath();
-  c.fill();
-  c.stroke();
-
-  // Bridge handrails
-  c.strokeStyle = ink;
-  c.lineWidth = 1.8;
-  c.beginPath();
-  c.moveTo(-26, 20);
-  c.quadraticCurveTo(0, 0, 26, 20);
-  c.stroke();
-  [-24, -12, 0, 12, 24].forEach((rx) => {
-    const tNorm = rx / 26;
-    const ry = 20 - (1 - tNorm * tNorm) * 10;
-    c.beginPath();
-    c.moveTo(rx, ry);
-    c.lineTo(rx, ry + 6);
-    c.stroke();
-  });
-
   drawTag(c, args.label, 0, -6, '#FFFFFF', '#0369A1', ink);
   c.restore();
+}
+
+export function drawMeiLake(c, lmOrX, tOrY, palOrTime, scale, palette, label) {
+  const args = resolveLandmarkArgs(lmOrX, tOrY, palOrTime, scale, palette, label, '眉湖', true);
+  drawMeiLakeStatic(c, args.x, args.y, args.scale, args.pal, args.label);
+  drawMeiLakeAnimated(c, args.x, args.y, args.timeSec, args.scale, args.pal, args.label);
 }
 
 export function drawLibrary(c, lmOrX, palOrY, scale, palette, label) {
@@ -768,10 +787,13 @@ export function drawStreetLamp(c, x, y, t, pal) {
   c.stroke();
 
   // Warm lantern glow halo
-  c.fillStyle = `rgba(254, 240, 138, ${pulse.toFixed(2)})`;
+  const prevAlpha = c.globalAlpha;
+  c.fillStyle = '#fef08a';
+  c.globalAlpha = prevAlpha * pulse;
   c.beginPath();
   c.arc(8, -36, 11, 0, Math.PI * 2);
   c.fill();
+  c.globalAlpha = prevAlpha;
 
   c.fillStyle = glow;
   c.strokeStyle = ink;

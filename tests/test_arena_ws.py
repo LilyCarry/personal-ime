@@ -1508,3 +1508,174 @@ def test_arena_invite_code_and_challenge_by_code(tmp_path: Path) -> None:
                 e_busy = _recv_until_type(ws_c, {"error"})
                 assert e_busy["code"] == "target_busy"
                 assert e_busy["message"] == "对方正在对局中，可从榜单观战排队"
+
+
+def test_p0_static_caching_and_public_config_cache(tmp_path: Path) -> None:
+    import copy
+
+    app = create_app(db_path=tmp_path / "cache.db")
+    hub = app.state.arena_hub
+    with TestClient(app) as client:
+        for route in ("/", "/arena", "/present", "/stage", "/board", "/arena-admin", "/admin", "/play"):
+            resp = client.get(route)
+            assert resp.status_code == 200
+            assert resp.headers.get("cache-control") == "no-cache"
+
+        r_ver = client.get("/static/js/arena_entry.js?v=99")
+        assert r_ver.status_code == 200
+        assert r_ver.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+        r_cfg = client.get("/static/arena/config/rules.json")
+        assert r_cfg.status_code == 200
+        assert r_cfg.headers.get("cache-control") == "no-cache"
+
+        r_cfg_ver = client.get("/static/arena/config/rules.json?v=1")
+        assert r_cfg_ver.status_code == 200
+        assert r_cfg_ver.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+        r_other = client.get("/static/js/arena_entry.js")
+        assert r_other.status_code == 200
+        assert r_other.headers.get("cache-control") == "public, max-age=300"
+
+        r_missing = client.get("/static/does_not_exist.js?v=1")
+        assert r_missing.status_code == 404
+        assert r_missing.headers.get("cache-control") != "public, max-age=31536000, immutable"
+
+        # /api/arena/public-config caches bytes and invalidates on rules/cards/reset
+        p1 = client.get("/api/arena/public-config")
+        assert p1.status_code == 200
+        assert p1.headers.get("cache-control") == "no-cache"
+        raw1 = hub.get_public_config_bytes()
+        assert hub.get_public_config_bytes() is raw1
+
+        new_rules = copy.deepcopy(hub.rules)
+        new_rules["match"]["round_duration_sec"] = 45
+        hub.update_rules(new_rules, persist=False)
+        assert hub._public_config_bytes is None
+        raw2 = hub.get_public_config_bytes()
+        assert raw2 != raw1
+        assert json.loads(raw2)["rules"]["match"]["round_duration_sec"] == 45
+
+        new_cards = copy.deepcopy(hub.cards)
+        new_cards[0]["weight"] = 123
+        hub.update_cards(new_cards, persist=False)
+        assert hub._public_config_bytes is None
+        raw3 = hub.get_public_config_bytes()
+        assert json.loads(raw3)["cards"][0]["weight"] == 123
+
+        hub.reset_config_defaults(persist=False)
+        assert hub._public_config_bytes is None
+        assert json.loads(hub.get_public_config_bytes())["rules"]["match"]["round_duration_sec"] == 60
+
+
+def test_p0_lean_tick_guarded_lobby_and_hot_path_caches() -> None:
+    import copy
+    from web.server.arena_hub import MatchRoom, PlayerSession, _pack_frame
+
+    assert _pack_frame('{"type":"ping"}') == ('{"type":"ping"}', 15)
+    assert _pack_frame('{"t":"中"}') == ('{"t":"中"}', len('{"t":"中"}'.encode("utf-8")))
+
+    hub = ArenaHub()
+    room = MatchRoom(
+        room_id="r_lean",
+        police_id="p_1",
+        thief_id="p_2",
+        police_name="P1",
+        thief_name="P2",
+        started_at=10.0,
+    )
+    idle_tick = json.loads(hub._build_room_tick_json(room, 11.0))
+    for omitted in ("server_ts", "elapsed_sec", "gap_m", "shared_fever", "police_debuff", "thief_debuff"):
+        assert omitted not in idle_tick
+    assert idle_tick["thief_stumble"] is False
+    assert idle_tick["thief_panic"] == 0
+    assert idle_tick["police_stumble"] is False
+
+    room.shared_fever_until = 15.0
+    room.police_debuff = {"id": "banana_peel", "until": 15.0}
+    room.thief_debuff = {"id": "key_swap", "until": 15.0}
+    active_tick = json.loads(hub._build_room_tick_json(room, 11.0))
+    assert active_tick["shared_fever"] is True
+    assert active_tick["police_debuff"] == "banana_peel"
+    assert active_tick["thief_debuff"] == "key_swap"
+
+    # Guarded lobby_snapshot skips build when no connected human is idle/matching and omits rooms
+    hub._mark_leaderboard_dirty()
+    hub._lobby_snapshot_cache = None
+    hub._broadcast_lobby_snapshot()
+    assert hub._lobby_snapshot_dirty is True
+    assert hub._lobby_snapshot_cache is None
+
+    snap = json.loads(hub._build_lobby_snapshot_json())
+    assert "rooms" not in snap
+
+    # Lazy full leaderboard build: compact refresh does not populate full rows
+    hub.players["p_lazy"] = PlayerSession(player_id="p_lazy", nickname="Lazy", passives={"zone_left": 1})
+    hub._set_player_invite_code(hub.players["p_lazy"], "1234")
+    hub._leaderboard_cache_full = []
+    hub._mark_leaderboard_dirty()
+    compact = hub._build_leaderboard(10, compact=True)
+    assert len(compact) == 1
+    assert hub._leaderboard_cache_full == []
+    assert hub._leaderboard_full_dirty is True
+    full = hub._build_leaderboard(10, compact=False)
+    assert full[0]["passives"] == {"zone_left": 1}
+    assert hub._leaderboard_full_dirty is False
+
+    # speed_mul cache updates on passives changes, update_cards, and update_rules
+    sess = hub.players["p_lazy"]
+    assert hub._refresh_speed_multiplier(sess) > 1.0
+    assert hub._speed_multiplier(sess) == sess.speed_mul
+    old_mul = sess.speed_mul
+    new_rules = copy.deepcopy(hub.rules)
+    new_rules["roguelike"]["speed_multiplier_cap"] = 1.02
+    hub.update_rules(new_rules, persist=False)
+    assert sess.speed_mul == 1.02 and sess.speed_mul < old_mul
+    hub.reset_config_defaults(persist=False)
+    assert sess.speed_mul == old_mul
+
+    # _player_by_invite_code index stays clean across delete
+    assert hub._player_by_invite_code.get("1234") == "p_lazy"
+    assert hub.delete_player("p_lazy") is True
+    assert "1234" not in hub._player_by_invite_code
+
+
+def test_p0_writer_batch_drain_bytes_and_priority() -> None:
+    from web.server.arena_hub import PlayerSession
+
+    class _BurstWs:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def close(self, code: int = 1000) -> None:
+            pass
+
+    async def _run() -> None:
+        hub = ArenaHub()
+        ws = _BurstWs()
+        sess = PlayerSession(player_id="p_burst", nickname="Burst", ws=ws)  # type: ignore[arg-type]
+        hub.players["p_burst"] = sess
+        hub._connected_humans.add("p_burst")
+        hub._start_writer(sess)
+
+        total_bytes = 0
+        for i in range(10):
+            txt = json.dumps({"type": "room_tick", "seq": i})
+            total_bytes += len(txt)
+            hub._enqueue(sess, txt, droppable=True)
+        rel = '{"type":"chaos_event","id":"中文"}'
+        total_bytes += len(rel.encode("utf-8"))
+        hub._enqueue(sess, rel, droppable=False)
+
+        await asyncio.sleep(0.05)
+        assert json.loads(ws.sent[0])["type"] == "chaos_event"
+        assert len(ws.sent) == 11
+        assert hub.messages_out == 11
+        assert hub.bytes_out == total_bytes
+        await hub.stop()
+        assert "p_burst" not in hub._connected_humans
+
+    asyncio.run(_run())

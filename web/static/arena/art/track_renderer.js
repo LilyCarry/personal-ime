@@ -1,13 +1,13 @@
-import { roundRectPath, drawTag, drawCircle } from './primitives.js?v=2';
-import { createMapAdapter } from './map_adapter.js?v=4';
+import { roundRectPath, drawTag, drawCircle, measureTextCached } from './primitives.js?v=3';
+import { createMapAdapter } from './map_adapter.js?v=5';
 import {
   drawClockTower,
   drawRoadSign,
   drawMeiLake,
   drawLibrary
-} from './landmarks.js?v=3';
-import { drawRunner } from './characters.js?v=3';
-import { drawBananaPeel, drawPropBadgeIcon } from './props.js?v=2';
+} from './landmarks.js?v=4';
+import { drawRunner } from './characters.js?v=4';
+import { drawBananaPeel, drawPropBadgeIcon } from './props.js?v=3';
 
 const KEY_POOL = 'ASDFGHJKLQWERTYUIOPZXCVBNM'.split('');
 
@@ -21,6 +21,9 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
   let dpr = 1;
   const cam = { x: 400, y: 580, initialized: false };
   let curZoom = 0.92;
+  let lobbyVigGrad = null;
+  let lobbyVigH = -1;
+  let lobbyVigKey = '';
 
   function createRunnerState() {
     return {
@@ -212,6 +215,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     canvas.width = Math.round(viewW * dpr);
     canvas.height = Math.round(viewH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lobbyVigGrad = null;
   }
 
   function updateCamera(targetX, targetY, targetZoom, dt) {
@@ -304,8 +308,31 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     ctx.restore();
   }
 
-  function drawVerticalScene(runnerItems, timeSec) {
-    const verticals = adapter.getVerticalRenderables(timeSec).concat(runnerItems);
+  function getLobbyVignetteGradient() {
+    const key = palette.ground || '';
+    if (!lobbyVigGrad || lobbyVigH !== viewH || lobbyVigKey !== key) {
+      lobbyVigH = viewH;
+      lobbyVigKey = key;
+      const g = ctx.createLinearGradient(0, 0, 0, viewH);
+      g.addColorStop(0, 'rgba(246, 241, 231, 0.25)');
+      g.addColorStop(1, 'rgba(246, 241, 231, 0.08)');
+      lobbyVigGrad = g;
+    }
+    return lobbyVigGrad;
+  }
+
+  function getCameraBounds(offsetY = 12) {
+    const z = Math.max(0.1, curZoom);
+    return {
+      minX: cam.x - (viewW * 0.5) / z,
+      maxX: cam.x + (viewW * 0.5) / z,
+      minY: cam.y - (viewH * 0.5 + offsetY) / z,
+      maxY: cam.y + (viewH * 0.5 - offsetY) / z
+    };
+  }
+
+  function drawVerticalScene(runnerItems, timeSec, bounds = null) {
+    const verticals = adapter.getVerticalRenderables(timeSec, bounds).concat(runnerItems);
     verticals.sort((a, b) => a.sortY - b.sortY);
     for (let i = 0; i < verticals.length; i++) {
       verticals[i].draw(ctx);
@@ -370,15 +397,13 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
         sortY: r.y,
         draw: (c) => drawRunner(c, { ...r, timeSec, scale: 1.02 }, palette)
       })),
-      timeSec
+      timeSec,
+      getCameraBounds(12)
     );
     ctx.restore();
 
     // Soft top vignette so lobby cards remain crisp over scenic background
-    const vig = ctx.createLinearGradient(0, 0, 0, viewH);
-    vig.addColorStop(0, 'rgba(246, 241, 231, 0.25)');
-    vig.addColorStop(1, 'rgba(246, 241, 231, 0.08)');
-    ctx.fillStyle = vig;
+    ctx.fillStyle = getLobbyVignetteGradient();
     ctx.fillRect(0, 0, viewW, viewH);
   }
 
@@ -572,7 +597,8 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
           closeChase
         }, palette)
       })),
-      timeSec
+      timeSec,
+      getCameraBounds(12)
     );
     ctx.restore();
 
@@ -738,7 +764,8 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
           closeChase
         }, palette)
       })),
-      timeSec
+      timeSec,
+      getCameraBounds(16)
     );
     runners.forEach((r) => {
       drawTag(
@@ -891,7 +918,7 @@ export function createTrackRenderer({ canvas, mapAdapter = null, mapConfig = nul
     const tickerText = state.tickerText ||
       '拉锯最久 CP: 林同学 vs 陈同学 18.6s (最近 0.4m)   |   极速抓捕王: 王同学 6.8s   |   厚德大道头号老六: 赵同学 (香蕉皮 x5)';
     ctx.font = '600 12px system-ui, -apple-system, sans-serif';
-    const tw = ctx.measureText(tickerText).width;
+    const tw = measureTextCached(ctx, tickerText);
     const scrollX = viewW - ((timeSec * 48) % (tw + viewW + 40));
     ctx.fillStyle = palette.centerLine;
     ctx.textAlign = 'left';

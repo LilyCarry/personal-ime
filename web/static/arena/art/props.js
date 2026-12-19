@@ -1,4 +1,4 @@
-import { roundRectPath } from './primitives.js';
+import { roundRectPath } from './primitives.js?v=3';
 
 export function drawBananaPeel(c, x, y, scale, angle, palette) {
   const s = scale || 1;

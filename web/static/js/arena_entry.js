@@ -1,6 +1,6 @@
-import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=4';
-import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=7';
-import { cardSvgIcon } from '/static/arena/art/props.js?v=2';
+import { createMapAdapter } from '/static/arena/art/map_adapter.js?v=5';
+import { createTrackRenderer } from '/static/arena/art/track_renderer.js?v=8';
+import { cardSvgIcon } from '/static/arena/art/props.js?v=3';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
@@ -258,9 +258,37 @@ function resolveEndpoints(epCfg) {
   return { apiOrigin, wsOrigin };
 }
 
+function resolveQuickEndpoints() {
+  const params = new URLSearchParams(location.search);
+  const override = (params.get('api') || '').trim();
+  if (override === 'same') {
+    return { apiOrigin: '', wsOrigin: '' };
+  }
+  const host = location.hostname;
+  const isKnownLocal = ['localhost', '127.0.0.1', '47.122.111.202'].includes(host);
+  const isKnownProdAlias = ['rime.xn--0iv.gay', 'rime.是.gay'].includes(host);
+  if (override) {
+    const allowed = parseAllowedApiOrigin(
+      override,
+      (isKnownLocal || isKnownProdAlias) ? { api_origin: 'https://47.122.111.202' } : {}
+    );
+    if (allowed) {
+      return { apiOrigin: allowed, wsOrigin: allowed.replace(/^http/i, 'ws') };
+    }
+  }
+  if (isKnownLocal) {
+    return { apiOrigin: '', wsOrigin: '' };
+  }
+  if (isKnownProdAlias) {
+    return { apiOrigin: 'https://47.122.111.202', wsOrigin: 'wss://47.122.111.202' };
+  }
+  return null;
+}
+
 (async function bootstrap() {
-  const epCfg = await loadJson('/static/arena/config/endpoints.json?v=1').catch(() => ({}));
-  const { apiOrigin, wsOrigin } = resolveEndpoints(epCfg);
+  const quickEndpoints = resolveQuickEndpoints();
+  const { apiOrigin, wsOrigin } = quickEndpoints
+    || resolveEndpoints(await loadJson('/static/arena/config/endpoints.json?v=1').catch(() => ({})));
 
   const [publicCfgRes, mapCfg, themeCfg] = await Promise.all([
     loadJson(`${apiOrigin}/api/arena/public-config`).catch(async () => {
@@ -278,6 +306,7 @@ function resolveEndpoints(epCfg) {
   let chaosWordBank = FALLBACK_CHAOS_BANK;
   let chaosChunks = FALLBACK_CHAOS_CHUNKS;
   let wordBankPromise = null;
+  let wordBankPrefetchScheduled = false;
   function ensureWordBankLoaded() {
     if (!wordBankPromise) {
       wordBankPromise = loadJson('/static/arena/config/word_bank.json?v=1')
@@ -289,6 +318,15 @@ function resolveEndpoints(epCfg) {
         .catch(() => {});
     }
     return wordBankPromise;
+  }
+  function scheduleWordBankIdlePrefetch() {
+    if (wordBankPrefetchScheduled || wordBankPromise) return;
+    wordBankPrefetchScheduled = true;
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(() => { ensureWordBankLoaded(); }, { timeout: 2500 });
+    } else {
+      setTimeout(() => { ensureWordBankLoaded(); }, 1500);
+    }
   }
 
   function buildChaosWord() {
@@ -501,7 +539,7 @@ function resolveEndpoints(epCfg) {
   function ensureDraftVfx() {
     if (draftVfx) return Promise.resolve(draftVfx);
     if (!draftVfxPromise) {
-      draftVfxPromise = import('/static/arena/art/card_vfx.js?v=3')
+      draftVfxPromise = import('/static/arena/art/card_vfx.js?v=4')
         .then((mod) => {
           const factory = mod.createCardVfxEngine || mod.createCardVfx;
           draftVfx = factory({
@@ -749,6 +787,7 @@ function resolveEndpoints(epCfg) {
       updateWsBadges();
       sendJoin();
       refetchPublicConfigIfNeeded();
+      scheduleWordBankIdlePrefetch();
     });
 
     ws.addEventListener('message', (ev) => {
@@ -823,21 +862,22 @@ function resolveEndpoints(epCfg) {
     const step = LOBBY_TOUR_STEPS[tourStepIdx];
     if (!step) return;
 
-    const total = LOBBY_TOUR_STEPS.length;
-    if (lobbyTourStep) lobbyTourStep.textContent = `${tourStepIdx + 1} / ${total}`;
-    if (lobbyTourTitle) lobbyTourTitle.textContent = step.title;
-    if (lobbyTourDesc) lobbyTourDesc.textContent = step.desc;
-    if (btnTourNext) btnTourNext.textContent = step.cta || '下一步';
-
     const vw = window.innerWidth || 360;
     const vh = window.innerHeight || 640;
     const targetEl = document.querySelector(step.selector);
     const rect = targetEl ? targetEl.getBoundingClientRect() : null;
     const hasRect = Boolean(rect && rect.width > 0 && rect.height > 0);
-
     const cardRect = lobbyTourCard.getBoundingClientRect();
     const cardW = cardRect.width || Math.min(320, vw - 24);
     const cardH = cardRect.height || 168;
+
+    const total = LOBBY_TOUR_STEPS.length;
+    const nextStepText = `${tourStepIdx + 1} / ${total}`;
+    const nextBtnText = step.cta || '下一步';
+    if (lobbyTourStep && lobbyTourStep.textContent !== nextStepText) lobbyTourStep.textContent = nextStepText;
+    if (lobbyTourTitle && lobbyTourTitle.textContent !== step.title) lobbyTourTitle.textContent = step.title;
+    if (lobbyTourDesc && lobbyTourDesc.textContent !== step.desc) lobbyTourDesc.textContent = step.desc;
+    if (btnTourNext && btnTourNext.textContent !== nextBtnText) btnTourNext.textContent = nextBtnText;
 
     if (!hasRect) {
       lobbyTourSpot.style.left = `${Math.round(vw / 2)}px`;
@@ -986,6 +1026,7 @@ function resolveEndpoints(epCfg) {
       if (canClaimStarter) {
         awaitingStarterDraft = true;
         updateGuideHeader(2);
+        ensureDraftVfx();
         guidePrompt.innerHTML = '<strong>手感就绪！正在开启开局首抽 3 选 1...</strong>';
         if (btnGuideEnterLobby) btnGuideEnterLobby.classList.add('is-hidden');
         guideCloseTimer = setTimeout(() => {
@@ -1045,7 +1086,6 @@ function resolveEndpoints(epCfg) {
     if (btnGuideEnterLobby) btnGuideEnterLobby.classList.add('is-hidden');
     renderGuideStep();
     modalGuide.classList.remove('is-hidden');
-    ensureDraftVfx();
   }
 
   function closeGuideToLobby() {
@@ -1599,7 +1639,8 @@ function resolveEndpoints(epCfg) {
     prevCurIdx: -1,
     prevShakeCur: false,
     panicLockTimer: null,
-    keyMap: {}
+    keyMap: {},
+    keyVisualSig: {}
   };
 
   function clearPanicLockTimer() {
@@ -1697,6 +1738,7 @@ function resolveEndpoints(epCfg) {
   function buildMatchKeyboard() {
     matchKbRows.innerHTML = '';
     match.keyMap = {};
+    match.keyVisualSig = {};
     KB_ROWS.forEach((row, rIdx) => {
       const rEl = document.createElement('div');
       rEl.className = 'kb-row' + (rIdx === 1 ? ' row-mid' : (rIdx === 2 ? ' row-bot' : ''));
@@ -1716,6 +1758,7 @@ function resolveEndpoints(epCfg) {
         btn.addEventListener('pointercancel', release);
         btn.addEventListener('pointerleave', release);
         match.keyMap[letter] = btn;
+        match.keyVisualSig[letter] = '';
         rEl.appendChild(btn);
       });
       matchKbRows.appendChild(rEl);
@@ -1760,6 +1803,8 @@ function resolveEndpoints(epCfg) {
   function buildSyllableNodes() {
     matchSyllables.innerHTML = '';
     match.syllableNodes = [];
+    match.prevCurIdx = -1;
+    match.prevShakeCur = false;
     match.syllables.forEach((syl, sIdx) => {
       const grp = document.createElement('span');
       grp.className = 'syl-group';
@@ -1778,14 +1823,43 @@ function resolveEndpoints(epCfg) {
     if (!match.syllableNodes.length) {
       buildSyllableNodes();
     }
-    for (let i = 0; i < match.syllableNodes.length; i++) {
-      const node = match.syllableNodes[i];
-      const isDone = node.sIdx < match.curS || (node.sIdx === match.curS && node.cIdx < match.curC);
-      const isCur = node.sIdx === match.curS && node.cIdx === match.curC;
-      node.el.classList.toggle('is-done', isDone);
-      node.el.classList.toggle('is-cur', isCur);
-      node.el.classList.toggle('is-shake', isCur && Boolean(match.shakeCur));
+    const nodes = match.syllableNodes;
+    let curIdx = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.sIdx === match.curS && node.cIdx === match.curC) {
+        curIdx = i;
+        break;
+      }
     }
+    const wantShake = Boolean(match.shakeCur);
+    if (match.prevCurIdx === -1) {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const isDone = node.sIdx < match.curS || (node.sIdx === match.curS && node.cIdx < match.curC);
+        const isCur = i === curIdx;
+        node.el.classList.toggle('is-done', isDone);
+        node.el.classList.toggle('is-cur', isCur);
+        node.el.classList.toggle('is-shake', isCur && wantShake);
+      }
+    } else if (match.prevCurIdx !== curIdx) {
+      const prevIdx = match.prevCurIdx;
+      const targetIdx = curIdx >= 0 ? curIdx : nodes.length - 1;
+      const lo = Math.min(prevIdx, targetIdx);
+      const hi = Math.max(prevIdx, targetIdx);
+      for (let i = lo; i <= hi; i++) {
+        const node = nodes[i];
+        const isDone = node.sIdx < match.curS || (node.sIdx === match.curS && node.cIdx < match.curC);
+        const isCur = i === curIdx;
+        node.el.classList.toggle('is-done', isDone);
+        node.el.classList.toggle('is-cur', isCur);
+        node.el.classList.toggle('is-shake', isCur && wantShake);
+      }
+    } else if (curIdx >= 0 && match.prevShakeCur !== wantShake) {
+      nodes[curIdx].el.classList.toggle('is-shake', wantShake);
+    }
+    match.prevCurIdx = curIdx;
+    match.prevShakeCur = wantShake;
   }
 
   function getTargetAndNext() {
@@ -1827,6 +1901,32 @@ function resolveEndpoints(epCfg) {
     match.lastKbSwapSig = swapSig;
 
     Object.entries(match.keyMap).forEach(([k, btn]) => {
+      let cls1 = '';
+      let hasSwap = false;
+      if (isBlackout) {
+        if (labelsDirty) btn.textContent = '';
+        cls1 = 'is-blackout';
+      } else {
+        if (labelsDirty) {
+          btn.textContent = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
+        }
+        if (isFaulty && k === match.faultyRedKey) {
+          cls1 = 'is-faulty-red';
+        } else if (isFever) {
+          cls1 = 'is-fever';
+        } else if (k === target) {
+          cls1 = 'is-target';
+        } else if (neighbors.has(k)) {
+          cls1 = 'is-neighbor';
+        } else if (k === next) {
+          cls1 = 'is-next';
+        }
+        hasSwap = Boolean(swapMap[k]);
+      }
+
+      const nextSig = hasSwap ? `${cls1}+is-swap` : cls1;
+      if (match.keyVisualSig[k] === nextSig) return;
+      match.keyVisualSig[k] = nextSig;
       btn.classList.remove(
         'is-target',
         'is-neighbor',
@@ -1836,31 +1936,8 @@ function resolveEndpoints(epCfg) {
         'is-blackout',
         'is-fever'
       );
-      if (isBlackout) {
-        if (labelsDirty) btn.textContent = '';
-        btn.classList.add('is-blackout');
-        return;
-      }
-
-      if (labelsDirty) {
-        const label = swapMap[k] ? swapMap[k].toUpperCase() : k.toUpperCase();
-        btn.textContent = label;
-      }
-
-      if (isFaulty && k === match.faultyRedKey) {
-        btn.classList.add('is-faulty-red');
-      } else if (isFever) {
-        btn.classList.add('is-fever');
-      } else if (k === target) {
-        btn.classList.add('is-target');
-      } else if (neighbors.has(k)) {
-        btn.classList.add('is-neighbor');
-      } else if (k === next) {
-        btn.classList.add('is-next');
-      }
-      if (swapMap[k]) {
-        btn.classList.add('is-swap');
-      }
+      if (cls1) btn.classList.add(cls1);
+      if (hasSwap) btn.classList.add('is-swap');
     });
   }
 
@@ -2524,6 +2601,7 @@ function resolveEndpoints(epCfg) {
     confirmed: false,
     countdownStartedAt: 0,
     countdownMs: 6000,
+    lastCountdownScale: -1,
     awaitingReplace: null,
     awaitingActiveChoice: null,
     keyEls: {}
@@ -2643,7 +2721,8 @@ function resolveEndpoints(epCfg) {
     draftState.awaitingReplace = null;
     closeDraftActiveChoice();
     updateSkipButtonLabel();
-    draftCountdownFill.style.width = '100%';
+    draftCountdownFill.style.transform = 'scaleX(1)';
+    draftState.lastCountdownScale = 1;
     Object.values(draftState.keyEls).forEach((el) => { el.className = 'mini-key'; });
 
     const serverOptions = Array.isArray(msg.draft_options)
@@ -2990,6 +3069,7 @@ function resolveEndpoints(epCfg) {
   // ------------------------------------------------------------------
   let challengeCountdownId = null;
   let activeChallengerId = null;
+  let lastChallengeScale = -1;
 
   function closeIncomingChallengeModal() {
     if (challengeCountdownId) {
@@ -3013,11 +3093,17 @@ function resolveEndpoints(epCfg) {
     modalChallenge.classList.remove('is-hidden');
 
     const startedAt = performance.now();
+    challengeBarFill.style.transform = 'scaleX(1)';
+    lastChallengeScale = 1;
     challengeCountdownId = setInterval(() => {
       const elapsed = performance.now() - startedAt;
       const leftMs = Math.max(0, timeoutMs - elapsed);
       challengeTimerEl.textContent = (leftMs / 1000).toFixed(1) + 's';
-      challengeBarFill.style.width = `${(leftMs / timeoutMs) * 100}%`;
+      const qScale = Math.round(clamp(leftMs / timeoutMs, 0, 1) * 200) / 200;
+      if (qScale !== lastChallengeScale) {
+        lastChallengeScale = qScale;
+        challengeBarFill.style.transform = `scaleX(${qScale})`;
+      }
       if (leftMs <= 0) {
         closeIncomingChallengeModal();
       }
@@ -3079,33 +3165,39 @@ function resolveEndpoints(epCfg) {
     el.style.setProperty('--ticker-from', `${vw + 24}px`);
     globalTickerLayer.appendChild(el);
 
-    const elW = el.offsetWidth || 320;
-    const speedPx = vw < 640 ? 105 : 145;
-    const totalDist = vw + elW + 48;
-    const durationMs = Math.max(6000, Math.min(13500, Math.round((totalDist / speedPx) * 1000)));
-    const clearMs = Math.max(1200, Math.round(((elW + 56) / speedPx) * 1000));
-    laneFreeAt[laneIdx] = performance.now() + clearMs;
+    laneFreeAt[laneIdx] = performance.now() + 3500;
     laneAnnId[laneIdx] = annIdStr;
 
-    el.style.setProperty('--ticker-to', `${-(elW + 32)}px`);
-    el.style.animationDuration = `${durationMs}ms`;
-    el.classList.add('is-gliding');
+    requestAnimationFrame(() => {
+      if (!el.isConnected) return;
+      const elW = el.offsetWidth || 320;
+      const speedPx = vw < 640 ? 105 : 145;
+      const totalDist = vw + elW + 48;
+      const durationMs = Math.max(6000, Math.min(13500, Math.round((totalDist / speedPx) * 1000)));
+      const clearMs = Math.max(1200, Math.round(((elW + 56) / speedPx) * 1000));
+      laneFreeAt[laneIdx] = performance.now() + clearMs;
+      laneAnnId[laneIdx] = annIdStr;
 
-    let cleaned = false;
-    let fallbackTimerId = null;
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      if (fallbackTimerId !== null) {
-        clearTimeout(fallbackTimerId);
-        tickerCleanupTimers.delete(el);
-        fallbackTimerId = null;
-      }
-      el.remove();
-    };
-    el.addEventListener('animationend', cleanup, { once: true });
-    fallbackTimerId = setTimeout(cleanup, durationMs + 500);
-    tickerCleanupTimers.set(el, fallbackTimerId);
+      el.style.setProperty('--ticker-to', `${-(elW + 32)}px`);
+      el.style.animationDuration = `${durationMs}ms`;
+      el.classList.add('is-gliding');
+
+      let cleaned = false;
+      let fallbackTimerId = null;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (fallbackTimerId !== null) {
+          clearTimeout(fallbackTimerId);
+          tickerCleanupTimers.delete(el);
+          fallbackTimerId = null;
+        }
+        el.remove();
+      };
+      el.addEventListener('animationend', cleanup, { once: true });
+      fallbackTimerId = setTimeout(cleanup, durationMs + 500);
+      tickerCleanupTimers.set(el, fallbackTimerId);
+    });
   }
 
   function drainAnnouncementQueue() {
@@ -3926,7 +4018,6 @@ function resolveEndpoints(epCfg) {
   updateWsBadges();
   resizeActiveCanvases();
   connectWs();
-  setTimeout(() => { ensureWordBankLoaded(); }, 250);
 
   if (!hasGuideDone()) {
     openGuide();
@@ -3945,7 +4036,11 @@ function resolveEndpoints(epCfg) {
     }
     const timeSec = (now - startTs) / 1000;
 
-    if (currentView === 'lobby') {
+    const hasBlockingModal =
+      (modalGuide && !modalGuide.classList.contains('is-hidden'))
+      || (modalShop && !modalShop.classList.contains('is-hidden'))
+      || (modalChallenge && !modalChallenge.classList.contains('is-hidden'));
+    if (currentView === 'lobby' && !hasBlockingModal) {
       lobbyRenderer.render({ viewMode: 'lobby' }, timeSec, dt);
     } else if (currentView === 'spectate') {
       stepSpectate(dt, timeSec);
@@ -3955,7 +4050,11 @@ function resolveEndpoints(epCfg) {
       if (draftVfx) draftVfx.stepParticles(dt);
       if (!draftState.confirmed && draftState.countdownStartedAt > 0) {
         const leftRatio = clamp(1 - (now - draftState.countdownStartedAt) / draftState.countdownMs, 0, 1);
-        draftCountdownFill.style.width = `${(leftRatio * 100).toFixed(2)}%`;
+        const qScale = Math.round(leftRatio * 200) / 200;
+        if (qScale !== draftState.lastCountdownScale) {
+          draftState.lastCountdownScale = qScale;
+          draftCountdownFill.style.transform = `scaleX(${qScale})`;
+        }
       }
     }
     requestAnimationFrame(tick);

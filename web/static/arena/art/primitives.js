@@ -26,10 +26,26 @@ export function drawCircle(c, x, y, r, strokeColor = '#18181B') {
   c.restore();
 }
 
+const _measureTextCache = new Map();
+const MAX_MEASURE_CACHE = 256;
+
+export function measureTextCached(c, text) {
+  const str = String(text ?? '');
+  const key = `${c.font}|${str}`;
+  const cached = _measureTextCache.get(key);
+  if (cached !== undefined) return cached;
+  const width = c.measureText(str).width;
+  if (_measureTextCache.size >= MAX_MEASURE_CACHE) {
+    _measureTextCache.clear();
+  }
+  _measureTextCache.set(key, width);
+  return width;
+}
+
 export function drawTag(c, text, x, y, bg, fg, strokeColor = '#18181B') {
   c.save();
   c.font = '700 12px system-ui, -apple-system, sans-serif';
-  const w = c.measureText(text).width + 14;
+  const w = measureTextCached(c, text) + 14;
   const h = 22;
   roundRectPath(c, x - w / 2, y - h / 2, w, h, 6);
   c.fillStyle = bg || '#FFFFFF';
@@ -49,7 +65,7 @@ export function drawBubble(c, text, x, y, accentBg = '#FFFFFF', accentText = '#1
   c.translate(x, y);
   c.font = '800 12px ui-monospace, SFMono-Regular, monospace';
   const label = String(text ?? '');
-  const w = Math.max(26, c.measureText(label).width + 14);
+  const w = Math.max(26, measureTextCached(c, label) + 14);
   const h = 21;
   const r = 7;
   const halfW = w / 2;

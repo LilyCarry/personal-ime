@@ -248,8 +248,7 @@ body {
   padding: 10px;
   border-radius: 10px;
   border: 2px solid var(--ink);
-  background: rgba(255, 253, 248, 0.9);
-  backdrop-filter: blur(4px);
+  background: rgba(255, 253, 248, 0.95);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1162,6 +1161,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  touch-action: none;
 }
 
 .kb-rows.is-total-blackout {
@@ -1361,6 +1361,9 @@ body {
   height: 100%;
   width: 100%;
   background: var(--target);
+  transform-origin: left center;
+  transform: scaleX(1);
+  will-change: transform;
 }
 
 .card-arena {
@@ -1446,7 +1449,7 @@ body {
 }
 
 .card-wrap.is-dimmed .card-front {
-  filter: grayscale(92%) brightness(0.62) blur(1.2px);
+  filter: grayscale(92%) brightness(0.62);
   box-shadow: none !important;
 }
 
@@ -1527,11 +1530,11 @@ body {
   content: "";
   position: absolute;
   top: -40%;
-  left: -95%;
+  left: 0;
   width: 55%;
   height: 185%;
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.78), transparent);
-  transform: skewX(-24deg);
+  transform: translateX(-173%) skewX(-24deg);
   opacity: 0;
 }
 
@@ -1540,16 +1543,16 @@ body {
 .is-flipped.rarity-ssr .card-shimmer::after { animation: shimmer-loop 2.1s ease-in-out 0.08s infinite; }
 
 @keyframes shimmer-once {
-  0% { left: -95%; opacity: 0; }
+  0% { transform: translateX(-173%) skewX(-24deg); opacity: 0; }
   35% { opacity: 0.92; }
-  100% { left: 155%; opacity: 0; }
+  100% { transform: translateX(282%) skewX(-24deg); opacity: 0; }
 }
 
 @keyframes shimmer-loop {
-  0% { left: -95%; opacity: 0; }
+  0% { transform: translateX(-173%) skewX(-24deg); opacity: 0; }
   25% { opacity: 0.95; }
-  55% { left: 155%; opacity: 0; }
-  100% { left: 155%; opacity: 0; }
+  55% { transform: translateX(282%) skewX(-24deg); opacity: 0; }
+  100% { transform: translateX(282%) skewX(-24deg); opacity: 0; }
 }
 
 .arena-card-flyer {
@@ -1670,8 +1673,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(24, 24, 27, 0.56);
-  backdrop-filter: blur(3px);
+  background: rgba(24, 24, 27, 0.62);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1969,6 +1971,9 @@ body {
   height: 100%;
   width: 100%;
   background: var(--target);
+  transform-origin: left center;
+  transform: scaleX(1);
+  will-change: transform;
 }
 
 .challenge-actions {
@@ -2007,22 +2012,20 @@ body {
   border-radius: 999px;
   border: 2.5px solid rgba(24, 24, 27, 0.88);
   box-shadow: 0 4px 0 rgba(24, 24, 27, 0.72);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
 }
 
 .ticker-float.is-megaphone {
-  background: linear-gradient(90deg, rgba(253, 224, 71, 0.84) 0%, rgba(254, 240, 138, 0.82) 55%, rgba(254, 215, 170, 0.84) 100%);
+  background: linear-gradient(90deg, rgba(253, 224, 71, 0.93) 0%, rgba(254, 240, 138, 0.93) 55%, rgba(254, 215, 170, 0.93) 100%);
   color: #18181b;
 }
 
 .ticker-float.is-bounty {
-  background: rgba(254, 226, 226, 0.86);
+  background: rgba(254, 226, 226, 0.93);
   color: #7f1d1d;
 }
 
 .ticker-float.is-claimed {
-  background: rgba(220, 252, 231, 0.86);
+  background: rgba(220, 252, 231, 0.93);
   color: #14532d;
 }
 

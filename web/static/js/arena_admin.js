@@ -78,6 +78,27 @@ async function loadEndpoints() {
     apiOrigin = "";
     return;
   }
+  const host = location.hostname;
+  const isKnownLocal = ["localhost", "127.0.0.1", "47.122.111.202"].includes(host);
+  const isKnownProdAlias = ["rime.xn--0iv.gay", "rime.是.gay"].includes(host);
+  if (override) {
+    const quickAllowed = parseAllowedApiOrigin(
+      override,
+      (isKnownLocal || isKnownProdAlias) ? { api_origin: "https://47.122.111.202" } : {}
+    );
+    if (quickAllowed) {
+      apiOrigin = quickAllowed;
+      return;
+    }
+  }
+  if (isKnownLocal) {
+    apiOrigin = "";
+    return;
+  }
+  if (isKnownProdAlias) {
+    apiOrigin = "https://47.122.111.202";
+    return;
+  }
   let cfg = {};
   try {
     const res = await fetch("/static/arena/config/endpoints.json?v=1");
@@ -90,10 +111,6 @@ async function loadEndpoints() {
   const allowedOverride = parseAllowedApiOrigin(override, cfg);
   if (allowedOverride) {
     apiOrigin = allowedOverride;
-    return;
-  }
-  if (["localhost", "127.0.0.1", "47.122.111.202"].includes(location.hostname)) {
-    apiOrigin = "";
     return;
   }
   apiOrigin = String(cfg?.api_origin || "").trim().replace(/\/+$/, "");

@@ -459,6 +459,33 @@
   }
 
   async function loadEndpointsConfig() {
+    const params = new URLSearchParams(window.location.search);
+    const override = (params.get("api") || "").trim();
+    if (override === "same") {
+      state.apiOrigin = "";
+      return;
+    }
+    const host = window.location.hostname;
+    const isKnownLocal = ["localhost", "127.0.0.1", "47.122.111.202"].includes(host);
+    const isKnownProdAlias = ["rime.xn--0iv.gay", "rime.是.gay"].includes(host);
+    if (override) {
+      const quickAllowed = parseAllowedApiOrigin(
+        override,
+        (isKnownLocal || isKnownProdAlias) ? { api_origin: "https://47.122.111.202" } : {}
+      );
+      if (quickAllowed) {
+        state.apiOrigin = quickAllowed;
+        return;
+      }
+    }
+    if (isKnownLocal) {
+      state.apiOrigin = "";
+      return;
+    }
+    if (isKnownProdAlias) {
+      state.apiOrigin = "https://47.122.111.202";
+      return;
+    }
     try {
       const resp = await fetch("/static/arena/config/endpoints.json?v=1");
       const epCfg = resp.ok ? await resp.json() : {};

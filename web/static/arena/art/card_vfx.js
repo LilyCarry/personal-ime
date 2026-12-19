@@ -52,6 +52,81 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   let shakeRafId = 0;
   let lastStepAt = 0;
   let lastFallbackAt = 0;
+  let hasActiveCanvas = false;
+
+  const hexRgbCache = new Map();
+  const MAX_HEX_CACHE = 128;
+  const gradCacheByCtx = new WeakMap();
+
+  function getCtxGradCache(ctx) {
+    let m = gradCacheByCtx.get(ctx);
+    if (!m) {
+      m = new Map();
+      gradCacheByCtx.set(ctx, m);
+    }
+    return m;
+  }
+
+  function getUnitPillarGrad(ctx, color) {
+    const cache = getCtxGradCache(ctx);
+    const key = `p|${color}`;
+    let g = cache.get(key);
+    if (!g) {
+      g = ctx.createLinearGradient(-0.5, 0, 0.5, 0);
+      g.addColorStop(0, hexToRgba(color, 0));
+      g.addColorStop(0.5, hexToRgba(color, 1));
+      g.addColorStop(1, hexToRgba(color, 0));
+      if (cache.size >= 128) cache.clear();
+      cache.set(key, g);
+    }
+    return g;
+  }
+
+  function getUnitStreakGrad(ctx, color) {
+    const cache = getCtxGradCache(ctx);
+    const key = `s|${color}`;
+    let g = cache.get(key);
+    if (!g) {
+      g = ctx.createLinearGradient(0, 0, 0, 1);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.35, '#FFFFFF');
+      g.addColorStop(0.75, hexToRgba(color, 0.85));
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      if (cache.size >= 128) cache.clear();
+      cache.set(key, g);
+    }
+    return g;
+  }
+
+  function getUnitRadialGrad(ctx, color, midAlpha = 0.72) {
+    const cache = getCtxGradCache(ctx);
+    const key = `r|${color}|${midAlpha}`;
+    let g = cache.get(key);
+    if (!g) {
+      g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      g.addColorStop(0, '#FFFFFF');
+      g.addColorStop(0.45, hexToRgba(color, midAlpha));
+      g.addColorStop(1, hexToRgba(color, 0));
+      if (cache.size >= 128) cache.clear();
+      cache.set(key, g);
+    }
+    return g;
+  }
+
+  function getUnitRayGrad(ctx, color) {
+    const cache = getCtxGradCache(ctx);
+    const key = `g|${color}`;
+    let g = cache.get(key);
+    if (!g) {
+      g = ctx.createRadialGradient(0, 0, 0.01, 0, 0, 1);
+      g.addColorStop(0, '#FFFFFF');
+      g.addColorStop(0.28, hexToRgba(color, 0.72));
+      g.addColorStop(1, hexToRgba(color, 0));
+      if (cache.size >= 128) cache.clear();
+      cache.set(key, g);
+    }
+    return g;
+  }
 
   function nowMs() {
     return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -83,20 +158,35 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     effectTimers = [];
   }
 
-  function hexToRgba(hex, alpha) {
-    const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
-    let clean = String(hex || '#FFFFFF').trim().replace('#', '');
+  function parseHexRgb(hex) {
+    const raw = String(hex || '#FFFFFF');
+    let rgb = hexRgbCache.get(raw);
+    if (rgb !== undefined) return rgb;
+    let clean = raw.trim();
+    if (clean.charCodeAt(0) === 35) clean = clean.slice(1);
     if (clean.length === 3) {
       clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
     }
-    if (clean.length !== 6) return `rgba(255,255,255,${safeAlpha.toFixed(3)})`;
-    const r = parseInt(clean.slice(0, 2), 16);
-    const g = parseInt(clean.slice(2, 4), 16);
-    const b = parseInt(clean.slice(4, 6), 16);
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
-      return `rgba(255,255,255,${safeAlpha.toFixed(3)})`;
+    if (clean.length === 6) {
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      rgb = (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))
+        ? `${r},${g},${b}`
+        : '255,255,255';
+    } else {
+      rgb = '255,255,255';
     }
-    return `rgba(${r},${g},${b},${safeAlpha.toFixed(3)})`;
+    if (hexRgbCache.size >= MAX_HEX_CACHE) {
+      hexRgbCache.clear();
+    }
+    hexRgbCache.set(raw, rgb);
+    return rgb;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    return `rgba(${parseHexRgb(hex)},${safeAlpha.toFixed(3)})`;
   }
 
   function getTierStyle(tier) {
@@ -120,8 +210,13 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     };
   }
 
+  function getParticleCap() {
+    return (typeof window !== 'undefined' && window.innerWidth < 520) ? 120 : MAX_PARTICLES;
+  }
+
   function pushParticle(p) {
-    if (particles.length >= MAX_PARTICLES) {
+    const cap = getParticleCap();
+    while (particles.length >= cap) {
       particles.shift();
     }
     particles.push(p);
@@ -281,6 +376,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     clearShakeTransform();
     clearPickProjection();
     fxCtx.clearRect(0, 0, fxCssW, fxCssH);
+    hasActiveCanvas = false;
   }
 
   function spawnBurstAtPoint(cx, cy, colors, count, options = {}) {
@@ -803,55 +899,56 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const env = Math.max(burstEnv, sustainEnv);
     const rayAlpha = (cfg.rayAlpha || 0.6) * env;
 
-    // Layer A: Vertical ascending light pillar
+    // Layer A: Vertical ascending light pillar (reuses cached unit gradients)
     const pillarW = (cfg.pillarWidth || 72) * (0.86 + 0.36 * burstEnv);
     if (proj.tier === 'SSR') {
       const subOffsets = [-0.28, 0, 0.28];
-      subOffsets.forEach((off, idx) => {
-        const subX = proj.cx + off * pillarW;
-        const subW = pillarW * 0.62;
+      const subW = pillarW * 0.62;
+      const subAlpha = Math.max(0, Math.min(1, rayAlpha * 0.58));
+      for (let idx = 0; idx < subOffsets.length; idx++) {
+        const subX = proj.cx + subOffsets[idx] * pillarW;
         const c = proj.colors[idx % proj.colors.length];
-        const g = ctx.createLinearGradient(subX - subW / 2, 0, subX + subW / 2, 0);
-        g.addColorStop(0, hexToRgba(c, 0));
-        g.addColorStop(0.5, hexToRgba(c, rayAlpha * 0.58));
-        g.addColorStop(1, hexToRgba(c, 0));
-        ctx.fillStyle = g;
-        ctx.fillRect(subX - subW / 2, 0, subW, h);
-      });
+        ctx.save();
+        ctx.translate(subX, 0);
+        ctx.scale(subW, 1);
+        ctx.globalAlpha = subAlpha;
+        ctx.fillStyle = getUnitPillarGrad(ctx, c);
+        ctx.fillRect(-0.5, 0, 1, h);
+        ctx.restore();
+      }
     } else {
       const mainC = proj.colors[0];
-      const pg = ctx.createLinearGradient(proj.cx - pillarW / 2, 0, proj.cx + pillarW / 2, 0);
-      pg.addColorStop(0, hexToRgba(mainC, 0));
-      pg.addColorStop(0.5, hexToRgba(mainC, rayAlpha * 0.62));
-      pg.addColorStop(1, hexToRgba(mainC, 0));
-      ctx.fillStyle = pg;
-      ctx.fillRect(proj.cx - pillarW / 2, 0, pillarW, h);
+      ctx.save();
+      ctx.translate(proj.cx, 0);
+      ctx.scale(pillarW, 1);
+      ctx.globalAlpha = Math.max(0, Math.min(1, rayAlpha * 0.62));
+      ctx.fillStyle = getUnitPillarGrad(ctx, mainC);
+      ctx.fillRect(-0.5, 0, 1, h);
+      ctx.restore();
     }
 
     // Center white-hot core pillar
     const coreW = pillarW * 0.34;
-    const cg = ctx.createLinearGradient(proj.cx - coreW / 2, 0, proj.cx + coreW / 2, 0);
-    cg.addColorStop(0, 'rgba(255,255,255,0)');
-    cg.addColorStop(0.5, hexToRgba('#FFFFFF', Math.min(0.9, rayAlpha * 0.88)));
-    cg.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = cg;
-    ctx.fillRect(proj.cx - coreW / 2, 0, coreW, h);
+    ctx.save();
+    ctx.translate(proj.cx, 0);
+    ctx.scale(coreW, 1);
+    ctx.globalAlpha = Math.max(0, Math.min(0.9, rayAlpha * 0.88));
+    ctx.fillStyle = getUnitPillarGrad(ctx, '#FFFFFF');
+    ctx.fillRect(-0.5, 0, 1, h);
+    ctx.restore();
 
     // Shimmering vertical core streaks inside pillar
     const streakCount = proj.tier === 'SSR' ? 6 : (proj.tier === 'SS' ? 4 : 2);
     ctx.save();
+    ctx.scale(1, h);
     for (let i = 0; i < streakCount; i++) {
       const sway = Math.sin(proj.life * (3.1 + i * 0.9) + i * 1.7);
       const sx = proj.cx + sway * pillarW * 0.36;
       const sw = 1.6 + (i % 2) * 1.2;
       const streakAlpha = rayAlpha * (0.35 + 0.3 * (0.5 + 0.5 * Math.cos(proj.life * 5.2 + i * 2.1)));
-      const sg = ctx.createLinearGradient(0, 0, 0, h);
-      sg.addColorStop(0, hexToRgba('#FFFFFF', 0));
-      sg.addColorStop(0.35, hexToRgba('#FFFFFF', streakAlpha));
-      sg.addColorStop(0.75, hexToRgba(proj.colors[i % proj.colors.length], streakAlpha * 0.85));
-      sg.addColorStop(1, hexToRgba('#FFFFFF', 0));
-      ctx.fillStyle = sg;
-      ctx.fillRect(sx - sw / 2, 0, sw, h);
+      ctx.globalAlpha = Math.max(0, Math.min(1, streakAlpha));
+      ctx.fillStyle = getUnitStreakGrad(ctx, proj.colors[i % proj.colors.length]);
+      ctx.fillRect(sx - sw / 2, 0, sw, 1);
     }
     ctx.restore();
 
@@ -861,14 +958,11 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const ovalRy = Math.max(10, ovalRx * 0.24);
     ctx.save();
     ctx.translate(proj.cx, groundY);
-    ctx.scale(1, ovalRy / Math.max(1, ovalRx));
-    const og = ctx.createRadialGradient(0, 0, 2, 0, 0, ovalRx);
-    og.addColorStop(0, hexToRgba('#FFFFFF', Math.min(0.88, rayAlpha * 0.9)));
-    og.addColorStop(0.45, hexToRgba(proj.colors[0], rayAlpha * 0.65));
-    og.addColorStop(1, hexToRgba(proj.colors[0], 0));
-    ctx.fillStyle = og;
+    ctx.scale(ovalRx, ovalRy);
+    ctx.globalAlpha = Math.max(0, Math.min(0.9, rayAlpha * 0.9));
+    ctx.fillStyle = getUnitRadialGrad(ctx, proj.colors[0], 0.72);
     ctx.beginPath();
-    ctx.arc(0, 0, ovalRx, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -879,27 +973,19 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
     const baseAngle = proj.life * (cfg.spinSpeed || 0.2);
 
     ctx.save();
+    ctx.translate(proj.cx, proj.cy);
+    ctx.scale(maxRadius, maxRadius);
+    ctx.globalAlpha = Math.max(0, Math.min(0.95, rayAlpha * 0.92));
     for (let i = 0; i < rayCount; i++) {
       const ang = baseAngle + (Math.PI * 2 * i) / rayCount;
       const color = proj.tier === 'SSR'
         ? proj.colors[i % proj.colors.length]
         : proj.colors[i % Math.min(2, proj.colors.length)];
-      const rg = ctx.createRadialGradient(proj.cx, proj.cy, 6, proj.cx, proj.cy, maxRadius);
-      rg.addColorStop(0, hexToRgba('#FFFFFF', Math.min(0.95, rayAlpha * 0.92)));
-      rg.addColorStop(0.28, hexToRgba(color, rayAlpha * 0.68));
-      rg.addColorStop(1, hexToRgba(color, 0));
-
-      ctx.fillStyle = rg;
+      ctx.fillStyle = getUnitRayGrad(ctx, color);
       ctx.beginPath();
-      ctx.moveTo(proj.cx, proj.cy);
-      ctx.lineTo(
-        proj.cx + Math.cos(ang - halfSpread) * maxRadius,
-        proj.cy + Math.sin(ang - halfSpread) * maxRadius
-      );
-      ctx.lineTo(
-        proj.cx + Math.cos(ang + halfSpread) * maxRadius,
-        proj.cy + Math.sin(ang + halfSpread) * maxRadius
-      );
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(ang - halfSpread), Math.sin(ang - halfSpread));
+      ctx.lineTo(Math.cos(ang + halfSpread), Math.sin(ang + halfSpread));
       ctx.closePath();
       ctx.fill();
     }
@@ -907,14 +993,15 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
 
     // Layer C: Card-back halo glow
     const haloR = Math.max(proj.cardW, proj.cardH) * (0.85 + 0.25 * burstEnv);
-    const hg = ctx.createRadialGradient(proj.cx, proj.cy, 8, proj.cx, proj.cy, haloR);
-    hg.addColorStop(0, hexToRgba('#FFFFFF', Math.min(0.92, rayAlpha)));
-    hg.addColorStop(0.45, hexToRgba(proj.colors[0], rayAlpha * 0.65));
-    hg.addColorStop(1, hexToRgba(proj.colors[0], 0));
-    ctx.fillStyle = hg;
+    ctx.save();
+    ctx.translate(proj.cx, proj.cy);
+    ctx.scale(haloR, haloR);
+    ctx.globalAlpha = Math.max(0, Math.min(0.92, rayAlpha));
+    ctx.fillStyle = getUnitRadialGrad(ctx, proj.colors[0], 0.65);
     ctx.beginPath();
-    ctx.arc(proj.cx, proj.cy, haloR, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     // Rising glowing embers inside the beam for SS/SSR
     if (proj.tier === 'SS' || proj.tier === 'SSR') {
@@ -1013,6 +1100,11 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   }
 
   function drawFlaresAndVortex(dt) {
+    if (flares.length === 0 && vortexStreaks.length === 0) return;
+
+    fxCtx.save();
+    fxCtx.globalCompositeOperation = 'lighter';
+
     for (let i = flares.length - 1; i >= 0; i--) {
       const fl = flares[i];
       fl.life += dt;
@@ -1022,23 +1114,22 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       }
       const t = fl.life / fl.maxLife;
       const alpha = fl.implode ? Math.sin(t * Math.PI) * 0.85 : Math.pow(1 - t, 1.5) * 0.92;
-      const rad = fl.implode ? fl.radius * (1 - t * 0.65) : fl.radius * (0.45 + t * 0.75);
+      const rad = Math.max(1, fl.implode ? fl.radius * (1 - t * 0.65) : fl.radius * (0.45 + t * 0.75));
 
       fxCtx.save();
-      fxCtx.globalCompositeOperation = 'lighter';
-      const rg = fxCtx.createRadialGradient(fl.x, fl.y, 2, fl.x, fl.y, rad);
-      rg.addColorStop(0, hexToRgba('#FFFFFF', alpha));
-      rg.addColorStop(0.45, hexToRgba(fl.color, alpha * 0.72));
-      rg.addColorStop(1, hexToRgba(fl.color, 0));
-      fxCtx.fillStyle = rg;
+      fxCtx.translate(fl.x, fl.y);
+      fxCtx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      fxCtx.scale(rad, rad);
+      fxCtx.fillStyle = getUnitRadialGrad(fxCtx, fl.color, 0.72);
       fxCtx.beginPath();
-      fxCtx.arc(fl.x, fl.y, rad, 0, Math.PI * 2);
+      fxCtx.arc(0, 0, 1, 0, Math.PI * 2);
       fxCtx.fill();
 
       if (fl.directional) {
-        fxCtx.translate(fl.x, fl.y);
+        fxCtx.scale(1 / rad, 1 / rad);
         fxCtx.rotate(fl.ang || 0);
-        fxCtx.fillStyle = hexToRgba('#FFFFFF', alpha * 0.85);
+        fxCtx.globalAlpha = Math.max(0, Math.min(1, alpha * 0.85));
+        fxCtx.fillStyle = '#FFFFFF';
         fxCtx.beginPath();
         fxCtx.moveTo(-rad * 0.4, 0);
         fxCtx.lineTo(0, -4.5);
@@ -1050,6 +1141,7 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       fxCtx.restore();
     }
 
+    fxCtx.lineCap = 'round';
     for (let i = vortexStreaks.length - 1; i >= 0; i--) {
       const v = vortexStreaks[i];
       v.life += dt;
@@ -1067,23 +1159,27 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       const hy = v.cy + Math.sin(angHead) * headR;
       const tx = v.cx + Math.cos(angTail) * tailR;
       const ty = v.cy + Math.sin(angTail) * tailR;
+      const mx = (tx + hx) * 0.5;
+      const my = (ty + hy) * 0.5;
 
-      const grad = fxCtx.createLinearGradient(tx, ty, hx, hy);
-      grad.addColorStop(0, hexToRgba(v.color, 0));
-      grad.addColorStop(0.6, hexToRgba(v.color, 0.85));
-      grad.addColorStop(1, 'rgba(255,255,255,0.95)');
-
-      fxCtx.save();
-      fxCtx.globalCompositeOperation = 'lighter';
-      fxCtx.strokeStyle = grad;
-      fxCtx.lineWidth = v.width;
-      fxCtx.lineCap = 'round';
+      fxCtx.globalAlpha = 0.55;
+      fxCtx.strokeStyle = v.color;
+      fxCtx.lineWidth = v.width * 0.65;
       fxCtx.beginPath();
       fxCtx.moveTo(tx, ty);
+      fxCtx.lineTo(mx, my);
+      fxCtx.stroke();
+
+      fxCtx.globalAlpha = 0.95;
+      fxCtx.strokeStyle = '#FFFFFF';
+      fxCtx.lineWidth = v.width;
+      fxCtx.beginPath();
+      fxCtx.moveTo(mx, my);
       fxCtx.lineTo(hx, hy);
       fxCtx.stroke();
-      fxCtx.restore();
     }
+
+    fxCtx.restore();
   }
 
   function drawRings(dt) {
@@ -1185,6 +1281,8 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
   }
 
   function drawParticles(dt) {
+    if (particles.length === 0) return;
+    fxCtx.lineCap = 'round';
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       p.life += dt;
@@ -1204,34 +1302,40 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
       }
 
       const t = p.life / p.maxLife;
-      const alpha = p.kind === 'ember' ? Math.sin(t * Math.PI) * 0.92 : (1 - t);
+      const alpha = Math.max(0, Math.min(1, p.kind === 'ember' ? Math.sin(t * Math.PI) * 0.92 : (1 - t)));
       const color = p.prismatic
         ? `hsl(${((p.hueOffset || 0) + p.life * 320) % 360}, 95%, 64%)`
         : p.color;
 
-      fxCtx.save();
-      fxCtx.globalAlpha = Math.max(0, Math.min(1, alpha));
-
       if (p.kind === 'comet') {
         const tailX = p.x - p.vx * 0.036;
         const tailY = p.y - p.vy * 0.036;
-        const cg = fxCtx.createLinearGradient(tailX, tailY, p.x, p.y);
-        cg.addColorStop(0, hexToRgba(p.color, 0));
-        cg.addColorStop(0.65, color);
-        cg.addColorStop(1, '#FFFFFF');
-        fxCtx.strokeStyle = cg;
-        fxCtx.lineWidth = Math.max(1.5, p.size * 0.58);
-        fxCtx.lineCap = 'round';
+        const midX = (tailX + p.x) * 0.5;
+        const midY = (tailY + p.y) * 0.5;
+        const baseW = Math.max(1.5, p.size * 0.58);
+
+        fxCtx.globalAlpha = alpha * 0.42;
+        fxCtx.strokeStyle = color;
+        fxCtx.lineWidth = baseW * 0.55;
         fxCtx.beginPath();
         fxCtx.moveTo(tailX, tailY);
+        fxCtx.lineTo(midX, midY);
+        fxCtx.stroke();
+
+        fxCtx.globalAlpha = alpha;
+        fxCtx.lineWidth = baseW;
+        fxCtx.beginPath();
+        fxCtx.moveTo(midX, midY);
         fxCtx.lineTo(p.x, p.y);
         fxCtx.stroke();
 
         fxCtx.fillStyle = '#FFFFFF';
         fxCtx.beginPath();
-        fxCtx.arc(p.x, p.y, p.size * 0.34, 0, Math.PI * 2);
+        fxCtx.arc(p.x, p.y, p.size * 0.36, 0, Math.PI * 2);
         fxCtx.fill();
       } else if (p.kind === 'star') {
+        fxCtx.save();
+        fxCtx.globalAlpha = alpha;
         fxCtx.translate(p.x, p.y);
         fxCtx.rotate(p.rot);
         fxCtx.fillStyle = color;
@@ -1244,10 +1348,13 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         fxCtx.fillStyle = '#FFFFFF';
         drawStarShape(fxCtx, p.size * 0.45);
         fxCtx.fill();
+        fxCtx.restore();
       } else if (p.kind === 'foil') {
         const tumble = Math.cos(p.rot * 1.7);
         const w = Math.max(1.4, p.size * 1.15 * Math.abs(tumble));
         const h = p.size * 1.35;
+        fxCtx.save();
+        fxCtx.globalAlpha = alpha;
         fxCtx.translate(p.x, p.y);
         fxCtx.rotate(p.rot);
         fxCtx.fillStyle = color;
@@ -1259,7 +1366,10 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
           fxCtx.fillStyle = 'rgba(255,255,255,0.72)';
           fxCtx.fillRect(-w * 0.3, -h * 0.3, w * 0.6, h * 0.6);
         }
+        fxCtx.restore();
       } else if (p.kind === 'ember') {
+        fxCtx.save();
+        fxCtx.globalAlpha = alpha;
         fxCtx.globalCompositeOperation = 'lighter';
         fxCtx.fillStyle = p.color;
         fxCtx.beginPath();
@@ -1269,7 +1379,9 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         fxCtx.beginPath();
         fxCtx.arc(p.x, p.y, p.size * 0.34, 0, Math.PI * 2);
         fxCtx.fill();
+        fxCtx.restore();
       } else {
+        fxCtx.globalAlpha = alpha;
         fxCtx.fillStyle = color;
         fxCtx.strokeStyle = '#18181B';
         fxCtx.lineWidth = 1.4;
@@ -1278,16 +1390,35 @@ export function createCardVfxEngine({ stageEl, arenaEl, fxCanvas, rayCanvas = nu
         fxCtx.fill();
         fxCtx.stroke();
       }
-
-      fxCtx.restore();
     }
+    fxCtx.globalAlpha = 1;
   }
 
   function stepParticles(dt) {
     const safeDt = Number.isFinite(dt) ? Math.min(0.05, Math.max(0, dt)) : 0.016;
     lastStepAt = nowMs();
-    updateShake(safeDt);
+    if (shakes.length > 0) {
+      updateShake(safeDt);
+    }
 
+    const isIdle = !pickProjection
+      && particles.length === 0
+      && rings.length === 0
+      && beams.length === 0
+      && flares.length === 0
+      && flashes.length === 0
+      && speedLines.length === 0
+      && vortexStreaks.length === 0;
+    if (isIdle) {
+      if (hasActiveCanvas) {
+        fxCtx.clearRect(0, 0, fxCssW, fxCssH);
+        if (rayCtx) rayCtx.clearRect(0, 0, rayCssW, rayCssH);
+        hasActiveCanvas = false;
+      }
+      return;
+    }
+
+    hasActiveCanvas = true;
     fxCtx.clearRect(0, 0, fxCssW, fxCssH);
     drawPickProjection(safeDt);
     drawFlashes(safeDt);

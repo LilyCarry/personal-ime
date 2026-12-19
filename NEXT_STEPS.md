@@ -1,5 +1,7 @@
 # NEXT_STEPS — 后续工作与上台演示执行手册
 
+> 状态说明：本文档基于早期 `/play` 与 9 模块 `/` 演示阶段编写。当前主干已切换为 **7 页大屏演示 `/present`（别名 `/stage`，第 02 页自动滑出侧栏 Arena Top 10 榜单）** + **`/` 与 `/arena` 实时打字追逐主入口**（`/play` 已弃用，见 [docs/DEPRECATED_ENTRIES.md](docs/DEPRECATED_ENTRIES.md)）。下文保留原始执行步骤并已修正触发键、默认 Tier 3 后端、清榜接口与测试命令。
+
 ## 1. 当前项目状态
 
 仓库主分支 `main` 已完成所有开发与真实数据实测，8 个规划 Issue（`#1`–`#8`）均已闭环：
@@ -13,7 +15,7 @@
 - **端侧模型与真实评测（目标二）**：
   - 连续 3 天真实双端日志（PC 825 条 + Android 1,826 条 = 2,651 次上屏 / 5,371 字）
   - RTX 5060 本地实测报告已写入 [docs/EVALUATION.md](docs/EVALUATION.md)（29M CPU INT8 `96.1ms` vs Qwen3-0.6B LoRA + Trie 真实翻车 Top-1 `62.5%` / Top-3 `75.0%`），并已全部同步至大屏 Module 06/07/09。
-- **测试状态**：仓库根目录 `pytest -q` 全量 **18 passed**。
+- **测试状态**：仓库根目录执行 `pytest -q` 验证全量通过。
 
 ---
 
@@ -68,22 +70,24 @@
 确保上台展示“不是纯网页玩具，而是真接进了 Windows 输入法”：
 
 1. 在本地电脑的 `%APPDATA%\Rime\rime_ice.custom.yaml` 中确认已启用 `lua_filter@*ai_filter`，并把编译好的 `ime_bridge.dll` 与 `rime/lua/*.lua` 放在 `%APPDATA%\Rime\lua\`，点击小狼毫“重新部署”。
-2. 启动本地 GPU 推理服务：
+2. 启动本地推理服务（默认 `--tier3-backend mobile29m` 纯 CPU INT8，0 VRAM；如需 GPU 跑 Qwen3-0.6B LoRA + Trie 请显式传 `--tier3-backend qwen3`）：
    ```powershell
    cd C:\Users\xu762\Documents\Github\personal-ime
    python -m model.ime_server
+   # GPU 版 Tier 3（可选）
+   python -m model.ime_server --tier3-backend qwen3
    ```
 3. 提前用记事本录一段 **20 秒清晰短屏**保存到桌面（作为教室设备不方便切输入法时的兜底）：
-   - 演示输入 `yixa` + `` ` `` -> 首选直接跳出「一下」（对比不加 `` ` `` 原生切崩出「胰腺癌」）；
-   - 演示输入 `shanyxia` + `` ` `` -> 结合前文「把脏库」首选跳出「删一下」；
-   - 演示输入 `wmxqcf` + `` ` `` -> 纯首字母直接出「我们先去吃饭」。
+   - 演示输入 `yixa` + `'` -> 首选直接跳出「一下」（对比不加 `'` 原生切崩出「胰腺癌」）；
+   - 演示输入 `shanyxia` + `'` -> 结合前文「把脏库」首选跳出「删一下」；
+   - 演示输入 `wmxqcf` + `'` -> 纯首字母直接出「我们先去吃饭」。
 
 ---
 
 ### Step 4：上台前检查单与 5~7 分钟展示节奏
 
 #### 上台前 5 分钟 Checklist
-- [ ] 调用 `/api/reset` 清空所有测试排行榜记录；
+- [ ] 携带 `X-Admin-Token` 调用 `POST /api/arena/admin/leaderboard/reset` 清空 Arena 测试排行榜（历史诊断旧榜可通过 `POST /api/reset` 清理）；
 - [ ] 确认公网 `/`、`GET /api/health`、`DEEPSEEK_API_KEY` 余额正常；
 - [ ] 浏览器打开大屏按 `F11` 全屏，确认 16:9 投影无裁切；
 - [ ] 电脑开启勿扰模式（关闭微信/QQ 弹窗）。

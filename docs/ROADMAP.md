@@ -25,8 +25,8 @@ rime/lua/ (规则热加载 + 无感切换 + 提醒)       model/ (Qwen3-LoRA / 2
 | [#1](https://github.com/LilyCarry/personal-ime/issues/1) | 目标一 | 定义标准可量化拼音规则词表与 Rime algebra 导出模块 | `feat/issue-1-rules-schema` | 无 | Done (PR #9) |
 | [#2](https://github.com/LilyCarry/personal-ime/issues/2) | 目标一 | 搭建 FastAPI 竞速后端与阿里云实时排行榜 API | `feat/issue-2-web-leaderboard` | 无 | Done (PR #10) |
 | [#3](https://github.com/LilyCarry/personal-ime/issues/3) | 目标一 | 接入 DeepSeek 风格点评与量化规则推荐接口 (`/api/analyze`) | `feat/issue-3-deepseek-analyzer` | #1, #2 | Done (PR #11) |
-| [#4](https://github.com/LilyCarry/personal-ime/issues/4) | 目标一 | 开发手机/PC 扫码打字竞速与规则配置页 (`/play`) | `feat/issue-4-web-play-page` | #2, #3 | Done (PR #12) |
-| [#5](https://github.com/LilyCarry/personal-ime/issues/5) | 目标一 | 开发大屏互动演示页 (`/`, 替代 PPT) 与右侧实时排行榜 | `feat/issue-5-web-stage-page` | #2 | Done (PR #14) |
+| [#4](https://github.com/LilyCarry/personal-ime/issues/4) | 目标一 | 开发手机/PC 扫码打字竞速与规则配置页 (`/play`，现已弃用，由 `/` Arena 替代) | `feat/issue-4-web-play-page` | #2, #3 | Done (PR #12) |
+| [#5](https://github.com/LilyCarry/personal-ime/issues/5) | 目标一 | 开发大屏互动演示页（原 `/`，现迁至 `/present`）与右侧实时排行榜 | `feat/issue-5-web-stage-page` | #2 | Done (PR #14) |
 | [#6](https://github.com/LilyCarry/personal-ime/issues/6) | 目标一 | 实现基于 Rime 日志的滑动窗口规则校准与无感切换提醒 | `feat/issue-6-rime-adaptive-rules` | #1 | Done (PR #13) |
 | [#7](https://github.com/LilyCarry/personal-ime/issues/7) | 目标二 | 寝室双人（本人 vs 室友）个性化 LoRA 对比微调与案例集 | `feat/issue-7-persona-compare` | 无 | Closed（由 #8 真实实测替代） |
 | [#8](https://github.com/LilyCarry/personal-ime/issues/8) | 目标二 | 训练前后评测基准与消融实验报告 (`docs/EVALUATION.md`) | `docs/issue-8-eval-benchmark` | 无 | Done |
@@ -43,5 +43,5 @@ rime/lua/ (规则热加载 + 无感切换 + 提醒)       model/ (Qwen3-LoRA / 2
 
 ## 展示定位说明
 
-- **现场实时体验（目标一）**：课堂直接打开大屏演示页（`/`），左侧翻页讲原理，右侧常驻二维码与实时排行榜；全班扫码进 `/play` 进行打字竞速，完赛后由 DeepSeek 生成趣味点评并推荐可量化规则（如 `ong=on`, `l=r`）。
-- **寝室小范围实证（目标二）**：模型个性化依赖长期真实日志，课堂上通过寝室双人（本人 vs 室友）对比案例，直观展示“同一个错拼/简拼输入在不同人的专属模型上产生不同输出”的效果差异。
+- **现场实时体验（目标一）**：课堂直接打开大屏演示页（`/present`，别名 `/stage`），左侧 7 页卡片讲原理，右侧常驻二维码与 Arena Top 10 实时排行榜；全班扫码进 `/`（`/arena`）参与实时 1v1 警匪打字追逐（历史单人诊断页 `/play` 已弃用，见 [DEPRECATED_ENTRIES.md](DEPRECATED_ENTRIES.md)）。
+- **真实日志评测实证（目标二）**：已由连续 3 天双端真实日志（2,651 次上屏 / 5,371 字）与 RTX 5060 本地推理实测替代早期寝室双人对比计划，完整定量结果见 [EVALUATION.md](EVALUATION.md)。

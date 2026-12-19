@@ -1,5 +1,7 @@
 # Personal-IME 架构演进、Ranker 选型与 Rime 深度定制讨论纪要
 
+> **历史档案说明**：本文档为 2026-12-02 早期架构与汇报讨论纪要（当时 `/` 仍指向演示页、`/play` 为主入口）。当前线上路由与规则已演进为 **60s WebSocket Arena（`/` 与 `/arena`）**、**7 页 `/present` 大屏演示** 以及 [docs/DEPRECATED_ENTRIES.md](docs/DEPRECATED_ENTRIES.md) 所述弃用方案。以下保留原始会议记录供回溯。
+
 > 记录日期：2026-12-02  
 > 适用范围：梳理现有仓库真实基线、商业输入法逆向与学术前沿参考、下一代「瞬时 Ranker + 停顿兜底生成」三层本地瀑布流架构，以及直接定制 `librime` C++ 内核的可行性与工程边界。
 

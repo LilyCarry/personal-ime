@@ -14,7 +14,7 @@ personal-ime/
 ├── profiler/                  # [目标一] 日志分析、规则词表定义、噪声模拟、滑动窗口校准
 ├── web/
 │   ├── server/                # [目标一] FastAPI 后端（排行榜 + DeepSeek 代理）
-│   └── static/                # [目标一] 前端静态页面（大屏演示 / 与 扫码竞速 /play）
+│   └── static/                # [目标一] 前端静态页面（`/` & `/arena`、`/present` / `/stage`、`/board`、`/arena-admin`；`/play` 已弃用）
 ├── model/                     # [目标二] 数据构建、训练、评测、本地推理服务
 ├── rime/
 │   ├── bridge/                # C 桥接库源码（不提交 .dll）

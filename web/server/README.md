@@ -1,11 +1,15 @@
 # web/server — FastAPI 竞速后端与实时排行榜服务
 
-为课堂现场互动打字竞速提供轻量级 FastAPI 后端，负责维护 SQLite 实时排行榜、最近点评轮播以及 `web/static` 静态页面托管。
+为课堂现场互动打字追逐 Arena 与历史诊断页面提供 FastAPI 后端，负责 WebSocket 实时对战状态调度、文本审核、DeepSeek 点评代理、SQLite 历史诊断排行榜持久化以及 `web/static` 静态页面托管。服务默认关闭 FastAPI 自动文档端点（`/docs`、`/redoc`、`/openapi.json`）。
 
 ## 目录结构
 
-- `app.py`：FastAPI 应用入口（CORS、静态目录兼容挂载、核心 API 路由）
-- `storage.py`：SQLite 持久化封装（`LeaderboardStorage`，预留 `add_record` 供评分接口调用）
+- `app.py`：FastAPI 应用入口（CORS、静态目录挂载、核心 HTTP / WebSocket 路由、管理员鉴权与失败限流）
+- `arena_hub.py`：厚德大道 Arena 实时对战中枢（房间匹配、Bot / Ghost 兜底、WebSocket 广播、排行榜与运营热配置）
+- `moderation.py`：昵称与喊话文本净化、违禁词过滤与审核工具
+- `deepseek_client.py`：DeepSeek API 异步调用与本地规则推荐降级封装
+- `storage.py`：SQLite 持久化封装（`LeaderboardStorage`，服务于历史诊断接口）
+- `loadtest_arena.py`：Arena WebSocket 并发压测脚本
 - `requirements.txt`：后端运行与测试依赖
 - `.env.example`：环境变量配置示例
 
@@ -15,7 +19,7 @@
 
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
-| `ADMIN_TOKEN` | `POST /api/reset` 清榜口令（必填，未配置时接口返回 503） | 无 |
+| `ADMIN_TOKEN` | 管理员接口（`/api/reset` 与 `/api/arena/admin/*`）鉴权口令（必填，未配置时返回 503） | 无 |
 | `LEADERBOARD_DB_PATH` | SQLite 数据库文件路径 | `web/server/leaderboard.db` |
 | `CORS_ORIGINS` | 允许跨域的 Origin 列表，多个以英文逗号分隔 | `*` |
 | `DEEPSEEK_API_KEY` | DeepSeek API 密钥（未配置时自动降级本地规则推荐） | 无 |
@@ -133,7 +137,7 @@ uvicorn web.server.app:app --host 0.0.0.0 --port 8000 --workers 1
 - `GET /api/rules/catalog`
 - 直接返回 `profiler.rules_schema.export_catalog()` 列表，供前端开关面板渲染。
 
-### 5. 清空排行榜
+### 5. 清空历史诊断排行榜
 
 - `POST /api/reset`
 - 请求头：`X-Admin-Token: <ADMIN_TOKEN>`
@@ -141,16 +145,36 @@ uvicorn web.server.app:app --host 0.0.0.0 --port 8000 --workers 1
   - `200 OK`：`{"ok": true, "deleted": 12}`
   - `401 Unauthorized`：缺少 `X-Admin-Token` 请求头
   - `403 Forbidden`：口令不匹配
+  - `429 Too Many Requests`：同一客户端 IP 在 `60s` 窗口内鉴权失败达 `10` 次触发限流
   - `503 Service Unavailable`：服务端未配置 `ADMIN_TOKEN`
 
-### 4. 静态页面托管
+### 6. Arena 实时对战与管理接口摘要
 
-- `GET /`：指向 `web/static/index.html`（大屏演示页）
-- `GET /play`：指向 `web/static/play.html`（扫码参赛页）
-- `GET /static/...`：挂载 `web/static` 静态资源目录
-- 若 `web/static` 尚未创建，服务可正常启动，访问 `/` 与 `/play` 返回友好的 JSON 提示。
+以下接口服务于当前 `/`（`/arena`）、`/present`、`/board` 与 `/arena-admin`（`/admin`）：
 
-### 5. 供上游接口调用的写入方法（`storage.py`）
+- **公开 HTTP 接口**：
+  - `GET /api/arena/stats`：获取 Arena Top 排行榜与在线统计快照（供 `/present`、`/board` 轮询）。
+  - `GET /api/arena/public-config`：获取对外公开的规则/卡池/概率与公告配置。
+- **实时 WebSocket 接口**：
+  - `WS /ws/arena`：玩家端实时匹配、对局同步、道具/喊话与赛后抽卡通道。
+  - `WS /ws/arena/screen`：大屏端观战与赛事状态推送通道。
+- **管理后台接口（均需 `X-Admin-Token`，同享 60s 内 10 次失败 -> `429` 限流）**：
+  - `GET /api/arena/admin/auth`、`GET /api/arena/admin/overview`
+  - Bot 与玩家管理：`GET/POST /api/arena/admin/bots`、`DELETE /api/arena/admin/bots/{bot_id}`、`POST /api/arena/admin/bots/clear`、`DELETE /api/arena/admin/players/{player_id}`
+  - 公告与喊话：`GET/POST /api/arena/admin/announcements`、`POST /api/arena/admin/announcements/clear`、`PUT /api/arena/admin/announcements/settings`、`DELETE /api/arena/admin/announcements/{announcement_id}`
+  - 榜单与热配置：`POST /api/arena/admin/leaderboard/reset`、`GET /api/arena/admin/config`、`PUT /api/arena/admin/config/drop-rates`、`PUT /api/arena/admin/config/cards`、`PUT /api/arena/admin/config/rules`、`POST /api/arena/admin/config/simulate-draft`、`POST /api/arena/admin/config/reset-defaults`
+
+### 7. 静态页面托管
+
+- `GET /` 与 `GET /arena`：指向 `web/static/arena.html`（厚德大道实时打字追逐 Arena 主入口）
+- `GET /present` 与 `GET /stage`：指向 `web/static/index.html`（7 页大屏演示页）
+- `GET /board`：指向 `web/static/board.html`（轻量 Arena 实时积分榜）
+- `GET /arena-admin` 与 `GET /admin`：指向 `web/static/arena_admin.html`（Arena 运营管理后台）
+- `GET /play`：指向 `web/static/play.html`（**已弃用**，仅保留向后兼容，见 [../../docs/DEPRECATED_ENTRIES.md](../../docs/DEPRECATED_ENTRIES.md)）
+- `GET /static/...`：挂载 `web/static` 静态资源目录（含调试台 `/static/arena/preview.html`）
+- `/docs`、`/redoc`、`/openapi.json`：已显式禁用。
+
+### 8. 供上游接口调用的写入方法（`storage.py`）
 
 `app.state.storage.add_record(...)` 签名如下，返回包含 `id` 与当前 `rank` 的完整记录字典：
 

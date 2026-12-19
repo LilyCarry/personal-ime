@@ -9,9 +9,11 @@ web/static/arena/
 ├── README.md                    # 本说明文档
 ├── preview.html                 # 实时模块化调试台（地图 / 3D抽卡概率 / 14卡池）
 ├── config/                      # 单一数据源 JSON 配置（改数值/文案/概率只改这里）
-│   ├── rules.json               # 单局 20s、初距 10m、WS 200ms 同步、4+1 槽位、防误触锁
+│   ├── rules.json               # 单局 60s、初距 14m、80m 终点追逐、WS 200ms 同步、4+1 槽位、防误触锁
 │   ├── cards.json               # 全 14 张肉鸽卡牌定义（白 A / 蓝 S / 黄 SS / 彩 SSR）
-│   ├── drop_rates.json          # 赢家 3 选 1、败者复仇 2 选 1、弱势补偿、连胜抑制、SSR 保底
+│   ├── drop_rates.json          # 新手/赢家 3 选 1、败者复仇 2 选 1、弱势补偿、连胜抑制、SSR 保底
+│   ├── endpoints.json           # 前后端 API / WebSocket 跨域端点解析配置
+│   ├── word_bank.json           # Arena 对战词库与拼音配置
 │   ├── map_houde.json           # 厚德大道 1600x720 S 弯样条控制点、校园地标与行道树坐标
 │   └── theme.json               # 地图配色、四色卡面渐变/描边/光束配色、3D 飞入拍屏时间轴
 ├── art/                         # 零外部依赖 Canvas / SVG 矢量绘制库（ES Modules）
@@ -30,8 +32,8 @@ web/static/arena/
 
 ## 入口与演示页面
 
-- `/arena`（[arena.html](../arena.html) / [arena.css](../css/arena.css) / [arena_entry.js](../js/arena_entry.js)）：移动端主入口交互原型（首次 3 键交互微引导、必填昵称+阵营偏好、模拟风云榜约战/2.5D观战与排队踢馆、20s 1v1 追逐、赛后 3D 肉鸽抽卡）。
-- `/arena-kb`（[arena_kb.html](../arena_kb.html)）：26 键手感与道具效果独立演示页。
+- `/` 与 `/arena`（[arena.html](../arena.html) / [arena.css](../css/arena.css) / [arena_entry.js](../js/arena_entry.js)）：移动端主入口（首次 2 步轻量引导、必填昵称+阵营偏好、风云榜约战/2.5D 观战与排队踢馆、`60s / 14m / 80m` 终点线 1v1 追逐、限 36 字全大厅大屏置顶大喇叭喊话、赛后 3D 肉鸽抽卡）。
+- 已移除的历史独立键盘原型 `/arena-kb` 说明见 [../../../docs/DEPRECATED_ENTRIES.md](../../../docs/DEPRECATED_ENTRIES.md)。
 
 ## 想改什么 -> 改哪个文件
 
@@ -46,9 +48,10 @@ web/static/arena/
 
 ## 概率与防雪球规则摘要
 
-1. **基础双池**：
-   - `赢家池（3选1）`：`A 白 48%` / `S 蓝 32%` / `SS 黄 14%` / `SSR 彩 6%`。
-   - `败者复仇池（2选1）`：`A 白 25%` / `S 蓝 45%` / `SS 黄 22%` / `SSR 彩 8%`，且整活干扰卡抽取权重 `x1.65`。
+1. **基础三池**（以 `config/drop_rates.json` 为准）：
+   - `新手见面礼 starter（3选1）`：`A 白 48%` / `S 蓝 35%` / `SS 黄 14%` / `SSR 彩 3%`（整活权重 `x1.15`）。
+   - `赢家强化池 winner（3选1）`：`A 白 34%` / `S 蓝 34%` / `SS 黄 20%` / `SSR 彩 12%`。
+   - `败者复仇池 loser_revenge（2选1）`：`A 白 22%` / `S 蓝 35%` / `SS 黄 27%` / `SSR 彩 16%`，且整活干扰卡抽取权重 `x1.65`。
 2. **动态补偿与防滚雪球**：
    - 位于当前榜单后 50%：`SS +5% / SSR +3%`，整活权重 `x1.35`。
    - 2 连败及以上：`SS +8% / SSR +5%`，整活权重 `x1.6`，且第 1 张卡保底至少 `S 蓝` 级。
@@ -58,5 +61,5 @@ web/static/arena/
 
 ## 本地预览
 
-启动本地 FastAPI 服务后在浏览器打开：
-`http://127.0.0.1:8765/static/arena/preview.html`（手机通过 Tailscale 可访问 `http://<本机Tailscale_IP>:8765/static/arena/preview.html`）。
+启动本地 FastAPI 服务（默认端口 `8000`，生产环境常为 `8088`）后在浏览器打开：
+`http://127.0.0.1:8000/static/arena/preview.html`（手机通过 Tailscale 可访问 `http://<本机Tailscale_IP>:8000/static/arena/preview.html`）。

@@ -393,8 +393,7 @@
               if (bounty > 0) tags.push(`<span class="board-rule-tag">悬赏 ${bounty}</span>`);
 
               let badgeLabel = "";
-              if (entry.is_bot) badgeLabel = "AI陪跑";
-              else if (entry.status === "playing") badgeLabel = "激战中";
+              if (entry.status === "playing") badgeLabel = "激战中";
               else if (entry.status !== "offline") badgeLabel = "在线";
               const titleHtml = badgeLabel ? `<span class="board-title-pill">${escapeHtml(badgeLabel)}</span>` : "";
 

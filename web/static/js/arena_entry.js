@@ -4,6 +4,7 @@ import { cardSvgIcon } from '/static/arena/art/props.js?v=2';
 
 const STORAGE_PROFILE_KEY = 'arena_profile_v1';
 const STORAGE_GUIDE_KEY = 'arena_guide_done_v1';
+const STORAGE_TOUR_KEY = 'arena_tour_done_v1';
 const MAX_ACTIVE_STOCK = 5;
 const ACTIVE_CAST_COOLDOWN_MS = 6000;
 const TIER_RANK = { A: 1, S: 2, SS: 3, SSR: 4 };
@@ -166,6 +167,22 @@ function hasGuideDone() {
 function markGuideDone() {
   try {
     localStorage.setItem(STORAGE_GUIDE_KEY, '1');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isTourDone() {
+  try {
+    return localStorage.getItem(STORAGE_TOUR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markTourDone() {
+  try {
+    localStorage.setItem(STORAGE_TOUR_KEY, '1');
   } catch {
     // Ignore storage quota errors
   }
@@ -432,8 +449,17 @@ function resolveEndpoints(epCfg) {
   const guideStepBadge = document.getElementById('guide-step-badge');
   const guideSeg1 = document.getElementById('guide-seg-1');
   const guideSeg2 = document.getElementById('guide-seg-2');
+  const btnGuideTour = document.getElementById('btn-guide-tour');
   const btnGuideSkip = document.getElementById('btn-guide-skip');
   const btnGuideEnterLobby = document.getElementById('btn-guide-enter-lobby');
+  const lobbyTourLayer = document.getElementById('lobby-tour-layer');
+  const lobbyTourSpot = document.getElementById('lobby-tour-spot');
+  const lobbyTourCard = document.getElementById('lobby-tour-card');
+  const lobbyTourStep = document.getElementById('lobby-tour-step');
+  const lobbyTourTitle = document.getElementById('lobby-tour-title');
+  const lobbyTourDesc = document.getElementById('lobby-tour-desc');
+  const btnTourSkip = document.getElementById('btn-tour-skip');
+  const btnTourNext = document.getElementById('btn-tour-next');
   const guideProgress = document.getElementById('guide-progress');
   const guidePoliceIcon = document.getElementById('guide-police-icon');
   const guideThiefIcon = document.getElementById('guide-thief-icon');
@@ -608,6 +634,7 @@ function resolveEndpoints(epCfg) {
       if (currentView === 'spectate') spectateRenderer.resize();
       if (currentView === 'match') matchRenderer.resize(158);
       if (currentView === 'draft' && draftVfx) draftVfx.resize();
+      if (tourActive) positionLobbyTour();
     });
   }
 
@@ -763,6 +790,137 @@ function resolveEndpoints(epCfg) {
   });
 
   // ------------------------------------------------------------------
+  // 4 步大厅聚光灯界面导览
+  // ------------------------------------------------------------------
+  const LOBBY_TOUR_STEPS = [
+    {
+      selector: '#nick-input-wrap',
+      title: '起个响亮昵称',
+      desc: '在这里输入参赛昵称，战绩会实时同步到教室大屏风云榜！'
+    },
+    {
+      selector: '.invite-bar',
+      title: '4 位编号直约同桌',
+      desc: '点左侧复制你的编号，或在右侧输入旁边同学的 4 位编号，直接发 1v1 踢馆！'
+    },
+    {
+      selector: '#btn-open-shop',
+      title: '金币商城：大喇叭 & 悬赏',
+      desc: '赢局赚金币来这里：发射全服飘字大喇叭、给榜一挂悬赏，或直购香蕉皮等主动卡！'
+    },
+    {
+      selector: '.lobby-board',
+      title: '风云榜约战 / 观战踢馆',
+      desc: '点「空闲」玩家直接约战；点「激战」房间可实时 2.5D 观战并排队踢馆！',
+      cta: '去起名开追！'
+    }
+  ];
+  let tourActive = false;
+  let tourStepIdx = 0;
+
+  function positionLobbyTour() {
+    if (!tourActive || !lobbyTourLayer || !lobbyTourSpot || !lobbyTourCard) return;
+    const step = LOBBY_TOUR_STEPS[tourStepIdx];
+    if (!step) return;
+
+    const total = LOBBY_TOUR_STEPS.length;
+    if (lobbyTourStep) lobbyTourStep.textContent = `${tourStepIdx + 1} / ${total}`;
+    if (lobbyTourTitle) lobbyTourTitle.textContent = step.title;
+    if (lobbyTourDesc) lobbyTourDesc.textContent = step.desc;
+    if (btnTourNext) btnTourNext.textContent = step.cta || '下一步';
+
+    const vw = window.innerWidth || 360;
+    const vh = window.innerHeight || 640;
+    const targetEl = document.querySelector(step.selector);
+    const rect = targetEl ? targetEl.getBoundingClientRect() : null;
+    const hasRect = Boolean(rect && rect.width > 0 && rect.height > 0);
+
+    const cardRect = lobbyTourCard.getBoundingClientRect();
+    const cardW = cardRect.width || Math.min(320, vw - 24);
+    const cardH = cardRect.height || 168;
+
+    if (!hasRect) {
+      lobbyTourSpot.style.left = `${Math.round(vw / 2)}px`;
+      lobbyTourSpot.style.top = `${Math.round(vh / 2)}px`;
+      lobbyTourSpot.style.width = '0px';
+      lobbyTourSpot.style.height = '0px';
+      const cx = clamp((vw - cardW) / 2, 12, Math.max(12, vw - cardW - 12));
+      const cy = clamp((vh - cardH) / 2, 12, Math.max(12, vh - cardH - 12));
+      lobbyTourCard.style.left = `${Math.round(cx)}px`;
+      lobbyTourCard.style.top = `${Math.round(cy)}px`;
+      return;
+    }
+
+    const pad = 4;
+    const spotLeft = clamp(rect.left - pad, 2, Math.max(2, vw - 18));
+    const spotTop = clamp(rect.top - pad, 2, Math.max(2, vh - 18));
+    const spotRight = clamp(rect.right + pad, spotLeft + 16, vw - 2);
+    const spotBottom = clamp(rect.bottom + pad, spotTop + 16, vh - 2);
+    lobbyTourSpot.style.left = `${Math.round(spotLeft)}px`;
+    lobbyTourSpot.style.top = `${Math.round(spotTop)}px`;
+    lobbyTourSpot.style.width = `${Math.round(spotRight - spotLeft)}px`;
+    lobbyTourSpot.style.height = `${Math.round(spotBottom - spotTop)}px`;
+
+    const desiredLeft = (spotLeft + spotRight) / 2 - cardW / 2;
+    const cardLeft = clamp(desiredLeft, 12, Math.max(12, vw - cardW - 12));
+    let cardTop;
+    if (rect.bottom + cardH + 20 < vh) {
+      cardTop = spotBottom + 12;
+    } else if (rect.top - cardH - 20 > 0) {
+      cardTop = spotTop - cardH - 12;
+    } else {
+      cardTop = (vh - cardH) / 2;
+    }
+    cardTop = clamp(cardTop, 12, Math.max(12, vh - cardH - 12));
+    lobbyTourCard.style.left = `${Math.round(cardLeft)}px`;
+    lobbyTourCard.style.top = `${Math.round(cardTop)}px`;
+  }
+
+  function startLobbyTour() {
+    if (!lobbyTourLayer) return;
+    if (currentView !== 'lobby') {
+      showView('lobby');
+    }
+    if (modalGuide && !modalGuide.classList.contains('is-hidden')) {
+      clearGuideCloseTimer();
+      awaitingStarterDraft = false;
+      modalGuide.classList.add('is-hidden');
+    }
+    if (modalShop) modalShop.classList.add('is-hidden');
+    tourActive = true;
+    tourStepIdx = 0;
+    lobbyTourLayer.classList.remove('is-hidden');
+    positionLobbyTour();
+    requestAnimationFrame(() => {
+      if (tourActive) positionLobbyTour();
+    });
+  }
+
+  function closeLobbyTour({ markDone = true, focusNick = false } = {}) {
+    if (markDone) markTourDone();
+    tourActive = false;
+    if (lobbyTourLayer) lobbyTourLayer.classList.add('is-hidden');
+    if (focusNick) focusNicknameIfEmpty();
+  }
+
+  if (btnTourSkip) {
+    btnTourSkip.addEventListener('click', () => {
+      closeLobbyTour({ markDone: true, focusNick: true });
+    });
+  }
+  if (btnTourNext) {
+    btnTourNext.addEventListener('click', () => {
+      if (!tourActive) return;
+      if (tourStepIdx + 1 < LOBBY_TOUR_STEPS.length) {
+        tourStepIdx += 1;
+        positionLobbyTour();
+      } else {
+        closeLobbyTour({ markDone: true, focusNick: true });
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------
   // 2 步新手引导（Step 1: 3 键试敲 -> Step 2: 服务端新手首抽 3 选 1）
   // ------------------------------------------------------------------
   let serverStarterClaimed = false;
@@ -781,7 +939,11 @@ function resolveEndpoints(epCfg) {
   function focusNicknameIfEmpty() {
     if (!nicknameInput || nicknameInput.value.trim()) return;
     requestAnimationFrame(() => {
-      if (currentView === 'lobby' && (!modalGuide || modalGuide.classList.contains('is-hidden'))) {
+      if (
+        currentView === 'lobby'
+        && !tourActive
+        && (!modalGuide || modalGuide.classList.contains('is-hidden'))
+      ) {
         nicknameInput.focus();
       }
     });
@@ -875,6 +1037,7 @@ function resolveEndpoints(epCfg) {
   }
 
   function openGuide() {
+    closeLobbyTour({ markDone: false, focusNick: false });
     clearGuideCloseTimer();
     awaitingStarterDraft = false;
     guideStep = 0;
@@ -889,13 +1052,35 @@ function resolveEndpoints(epCfg) {
     clearGuideCloseTimer();
     awaitingStarterDraft = false;
     markGuideDone();
+    markTourDone();
     modalGuide.classList.add('is-hidden');
     focusNicknameIfEmpty();
   }
 
+  function finishGuideStep1ToLobby() {
+    clearGuideCloseTimer();
+    awaitingStarterDraft = false;
+    markGuideDone();
+    modalGuide.classList.add('is-hidden');
+    if (!isTourDone()) {
+      startLobbyTour();
+    } else {
+      focusNicknameIfEmpty();
+    }
+  }
+
   btnGuideSkip.addEventListener('click', closeGuideToLobby);
+  if (btnGuideTour) {
+    btnGuideTour.addEventListener('click', () => {
+      clearGuideCloseTimer();
+      awaitingStarterDraft = false;
+      markGuideDone();
+      modalGuide.classList.add('is-hidden');
+      startLobbyTour();
+    });
+  }
   if (btnGuideEnterLobby) {
-    btnGuideEnterLobby.addEventListener('click', closeGuideToLobby);
+    btnGuideEnterLobby.addEventListener('click', finishGuideStep1ToLobby);
   }
   btnOpenGuide.addEventListener('click', openGuide);
 
@@ -1128,7 +1313,7 @@ function resolveEndpoints(epCfg) {
   function renderLeaderboard(force = false) {
     const entries = wsState.leaderboard || [];
     const sig = entries
-      .map((p) => `${p.player_id}:${p.invite_code || ''}:${p.rank}:${p.score}:${p.bounty_coins || 0}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
+      .map((p) => `${p.player_id}:${p.invite_code || ''}:${p.rank}:${p.score}:${p.bounty_coins || 0}:${p.win_streak}:${p.status}:${p.room_id || ''}`)
       .join('|');
     if (!force && sig === lastBoardSignature) return;
     lastBoardSignature = sig;
@@ -1136,7 +1321,7 @@ function resolveEndpoints(epCfg) {
     lobbyBoardList.innerHTML = '';
     if (!entries.length) {
       lobbyBoardList.innerHTML =
-        '<div class="board-empty">当前服务器大厅暂无其他在线玩家或机器人。<br>点击上方「立刻开追」等待 3 秒将自动接入幽灵分身，或在后台创建陪跑机器人。</div>';
+        '<div class="board-empty">当前服务器大厅暂无其他在线玩家。<br>点击上方「立刻开追」等待 3 秒将自动接入幽灵分身。</div>';
       return;
     }
 
@@ -1150,7 +1335,6 @@ function resolveEndpoints(epCfg) {
       const codeTag = p.invite_code
         ? `<span class="player-code-tag">#${escapeHtml(p.invite_code)}</span>`
         : '';
-      const aiBadge = p.is_bot ? '<span class="ai-bot-tag">AI</span>' : '';
       const selfBadge = isSelf ? '<span class="ai-bot-tag">我</span>' : '';
       const bountyBadge = Number(p.bounty_coins || 0) > 0
         ? `<span class="bounty-tag">悬赏+${p.bounty_coins}</span>`
@@ -1175,7 +1359,7 @@ function resolveEndpoints(epCfg) {
         <div class="board-row-left">
           <span class="rank-num${rankCls}">#${p.rank}</span>
           <div class="player-meta">
-            <span class="player-name">${escapeHtml(p.nickname)}${codeTag}${aiBadge}${selfBadge}${bountyBadge} · ${subParts.join(' · ')}</span>
+            <span class="player-name">${escapeHtml(p.nickname)}${codeTag}${selfBadge}${bountyBadge} · ${subParts.join(' · ')}</span>
           </div>
         </div>
         <span class="status-action-btn ${actionCls}">${actionLabel}</span>
@@ -1228,7 +1412,7 @@ function resolveEndpoints(epCfg) {
     showView('matching');
     matchingBadge.textContent = '约战发出';
     matchingTitle.textContent = `正在向 #${targetPlayer.rank} ${targetPlayer.nickname} 发起约战...`;
-    matchingSub.textContent = targetPlayer.is_bot ? '机器人正在应战...' : '等待对方确认接战（5秒内有效）';
+    matchingSub.textContent = '等待对方确认接战（5秒内有效）';
     matchingVsBox.classList.add('is-hidden');
     sendWs({ type: 'challenge', target_id: targetPlayer.player_id });
   }
@@ -1988,6 +2172,7 @@ function resolveEndpoints(epCfg) {
     clearPanicLockTimer();
     matchFoundPending = false;
     btnCancelMatch.disabled = false;
+    closeLobbyTour({ markDone: false, focusNick: false });
     if (modalShop) modalShop.classList.add('is-hidden');
     if (modalGuide) {
       clearGuideCloseTimer();
@@ -2364,7 +2549,11 @@ function resolveEndpoints(epCfg) {
     resetDraftModeUi();
     showView('lobby');
     showToast('新手首抽已装槽，起个名字开追！');
-    focusNicknameIfEmpty();
+    if (!isTourDone()) {
+      startLobbyTour();
+    } else {
+      focusNicknameIfEmpty();
+    }
   }
 
   function updateSkipButtonLabel() {
@@ -2786,7 +2975,11 @@ function resolveEndpoints(epCfg) {
       draftState.isStarter = false;
       resetDraftModeUi();
       showView('lobby');
-      focusNicknameIfEmpty();
+      if (!isTourDone()) {
+        startLobbyTour();
+      } else {
+        focusNicknameIfEmpty();
+      }
       return;
     }
     showView('lobby');
@@ -2807,6 +3000,7 @@ function resolveEndpoints(epCfg) {
   }
 
   function openIncomingChallengeModal(msg) {
+    closeLobbyTour({ markDone: false, focusNick: false });
     closeIncomingChallengeModal();
     activeChallengerId = msg.challenger_id;
     const timeoutMs = (Number(msg.timeout_sec) || 5) * 1000;
@@ -3108,11 +3302,14 @@ function resolveEndpoints(epCfg) {
     });
   }
 
-  btnOpenShop.addEventListener('click', () => {
+  function openShopModal() {
+    closeLobbyTour({ markDone: false, focusNick: false });
     shopFeedback.classList.add('is-hidden');
     updateShopModalState();
     modalShop.classList.remove('is-hidden');
-  });
+  }
+
+  btnOpenShop.addEventListener('click', openShopModal);
   btnCloseShop.addEventListener('click', () => {
     modalShop.classList.add('is-hidden');
   });
@@ -3701,7 +3898,11 @@ function resolveEndpoints(epCfg) {
             clearGuideCloseTimer();
             awaitingStarterDraft = false;
             if (modalGuide) modalGuide.classList.add('is-hidden');
-            focusNicknameIfEmpty();
+            if (!isTourDone()) {
+              startLobbyTour();
+            } else {
+              focusNicknameIfEmpty();
+            }
           }
           if (!msg.message) {
             showToast('新手见面礼已领取');

@@ -8,7 +8,7 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=13" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=14" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
@@ -271,7 +271,10 @@
               <span class="guide-seg" id="guide-seg-2"></span>
             </div>
           </div>
-          <button type="button" class="mini-nav-btn" id="btn-guide-skip">跳过</button>
+          <div class="guide-head-actions">
+            <button type="button" class="mini-nav-btn" id="btn-guide-tour">界面导览</button>
+            <button type="button" class="mini-nav-btn" id="btn-guide-skip">跳过</button>
+          </div>
         </div>
 
         <div class="guide-rules-row">
@@ -364,8 +367,23 @@
         </div>
       </div>
     </div>
+    <!-- 4 步大厅聚光灯界面导览层 -->
+    <div class="lobby-tour-layer is-hidden" id="lobby-tour-layer" role="dialog" aria-modal="true" aria-labelledby="lobby-tour-title">
+      <div class="lobby-tour-spot" id="lobby-tour-spot" aria-hidden="true"></div>
+      <div class="lobby-tour-card" id="lobby-tour-card">
+        <div class="lobby-tour-head">
+          <span class="pill-badge is-hot" id="lobby-tour-step">1 / 4</span>
+          <button type="button" class="tour-skip-btn" id="btn-tour-skip">跳过导览</button>
+        </div>
+        <h3 class="lobby-tour-title" id="lobby-tour-title">起个响亮昵称</h3>
+        <p class="lobby-tour-desc" id="lobby-tour-desc">在这里输入参赛昵称，战绩会实时同步到教室大屏风云榜！</p>
+        <div class="lobby-tour-actions">
+          <button type="button" class="primary-cta compact" id="btn-tour-next">下一步</button>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=23"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=24"></script>
 </body>
 </html>

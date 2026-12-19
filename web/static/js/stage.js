@@ -572,7 +572,7 @@
     const boardSig = entries
       .map((entry, idx) => {
         const rank = Number(entry.rank || idx + 1);
-        return `${rank}:${entry.player_id || ""}:${entry.nickname || ""}:${Math.round(Number(entry.score ?? 0))}:${Number(entry.wins ?? 0)}:${Number(entry.losses ?? 0)}:${Number(entry.win_streak ?? 0)}:${Number(entry.bounty_coins ?? 0)}:${entry.is_bot ? 1 : 0}:${entry.status || ""}`;
+        return `${rank}:${entry.player_id || ""}:${entry.nickname || ""}:${Math.round(Number(entry.score ?? 0))}:${Number(entry.wins ?? 0)}:${Number(entry.losses ?? 0)}:${Number(entry.win_streak ?? 0)}:${Number(entry.bounty_coins ?? 0)}:${entry.status || ""}`;
       })
       .join("|");
     if (boardSig === state.lastBoardSig) {
@@ -601,14 +601,11 @@
         if (bounty > 0) tags.push(`<span class="lb-rule-tag">悬赏 ${bounty}</span>`);
 
         let badgeLabel = "";
-        if (entry.is_bot) badgeLabel = "AI陪跑";
-        else if (entry.status === "playing") badgeLabel = "激战中";
+        if (entry.status === "playing") badgeLabel = "激战中";
         else if (streak >= 2) badgeLabel = `${streak}连胜`;
 
         const badgeHtml = badgeLabel ? `<span class="lb-style">${escapeHtml(badgeLabel)}</span>` : "";
-        const statusText = entry.is_bot
-          ? "陪跑"
-          : entry.status === "playing"
+        const statusText = entry.status === "playing"
           ? "对局中"
           : entry.status === "offline"
           ? "离线"

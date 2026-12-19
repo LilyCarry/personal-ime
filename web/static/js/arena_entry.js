@@ -650,6 +650,8 @@ function resolveEndpoints(epCfg) {
   const wsState = {
     ws: null,
     connected: false,
+    hasConnectedOnce: false,
+    pendingReconnectSync: false,
     reconnectAttempt: 0,
     reconnectTimer: null,
     onlineCount: 0,
@@ -706,6 +708,10 @@ function resolveEndpoints(epCfg) {
     wsState.ws = ws;
 
     ws.addEventListener('open', () => {
+      if (wsState.hasConnectedOnce) {
+        wsState.pendingReconnectSync = true;
+      }
+      wsState.hasConnectedOnce = true;
       wsState.connected = true;
       wsState.reconnectAttempt = 0;
       updateWsBadges();
@@ -3081,7 +3087,9 @@ function resolveEndpoints(epCfg) {
         profile.rank = Number(msg.rank ?? 0);
         syncSlotsFromServer(msg.passives, msg.active_card, msg.active_stock);
         updateRankBadge();
-        if (msg.in_room === false) {
+        const isReconnect = wsState.pendingReconnectSync;
+        wsState.pendingReconnectSync = false;
+        if (isReconnect && msg.in_room === false) {
           if (match.active) {
             match.active = false;
             match.roomId = null;

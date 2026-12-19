@@ -16,6 +16,21 @@ const BUFF_LABELS = {
   first_shield: "首击免疫盾",
 };
 
+const DEFAULT_WARMUP_ROSTER = [
+  { nickname: "乐乐", pinned: false },
+  { nickname: "111", pinned: false },
+  { nickname: ".", pinned: false },
+  { nickname: "ppp", pinned: false },
+  { nickname: "daddy", pinned: false },
+  { nickname: "一直烦串不串", pinned: false },
+  { nickname: "kskbl", pinned: true },
+  { nickname: "CA", pinned: false },
+  { nickname: "219诗鬼", pinned: true },
+  { nickname: "悲子", pinned: false },
+  { nickname: "柳园第一深情", pinned: false },
+  { nickname: "奶蛋", pinned: false },
+];
+
 const ANNOUNCEMENT_KIND_META = {
   megaphone: ["大喇叭", "badge-kind-megaphone"],
   bounty: ["悬赏通缉", "badge-kind-bounty"],
@@ -100,6 +115,11 @@ const state = {
   megaphoneSettingsSynced: false,
   lastMegaphoneMuted: null,
   lastMegaphoneCooldown: null,
+  warmup: null,
+  warmupSettingsSynced: false,
+  lastWarmupRetireStep: null,
+  lastWarmupEggTrigger: null,
+  lastWarmupMegaphoneText: null,
   boardSearchQuery: "",
 };
 
@@ -244,6 +264,11 @@ function logoutToAuthGate(errorMsg = "") {
   state.megaphoneSettingsSynced = false;
   state.lastMegaphoneMuted = null;
   state.lastMegaphoneCooldown = null;
+  state.warmup = null;
+  state.warmupSettingsSynced = false;
+  state.lastWarmupRetireStep = null;
+  state.lastWarmupEggTrigger = null;
+  state.lastWarmupMegaphoneText = null;
   sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   $("console-shell").classList.add("is-hidden");
   $("auth-gate").classList.remove("is-hidden");
@@ -287,6 +312,7 @@ async function verifyAndLogin(token, { fromStorage = false } = {}) {
 
 function renderActiveTabContent() {
   if (state.activeTab === "bots") {
+    renderWarmupCard();
     renderBotsTable();
   } else if (state.activeTab === "board") {
     renderRoomsTable();
@@ -315,6 +341,9 @@ async function refreshLiveData({ silent = false } = {}) {
     state.announcements = Array.isArray(overview?.announcements) ? overview.announcements : [];
     if (overview?.megaphone_settings) {
       state.megaphoneSettings = overview.megaphone_settings;
+    }
+    if (overview?.warmup) {
+      state.warmup = overview.warmup;
     }
     renderKpis();
     renderActiveTabContent();
@@ -365,7 +394,137 @@ function renderKpis() {
   $("kpi-msg-sub").textContent = `收发 ${stats.messages_in ?? 0} / ${stats.messages_out ?? 0} 条消息`;
 }
 
-/* ==================== Tab 1: 机器人管理 ==================== */
+/* ==================== Tab 1: 课堂暖场剧本 & 机器人管理 ==================== */
+
+function renderWarmupCard(forceSync = false) {
+  const w = state.warmup || {};
+  const armed = Boolean(w.armed);
+  const triggered = Boolean(w.triggered || w.started || w.active);
+  const retireStep = Math.max(1, Number(w.retire_step ?? 3));
+  const eggTrigger = Math.max(1, Number(w.egg_trigger_humans ?? 10));
+  const megaphoneText = typeof w.megaphone_text === "string" && w.megaphone_text.trim()
+    ? w.megaphone_text.trim()
+    : "何意味";
+
+  const peakHumans = Number(w.peak_humans ?? 0);
+  const aliveNonPinned = Number(w.alive_non_pinned ?? 0);
+  const alivePinned = Number(w.alive_pinned ?? 0);
+  const aliveTotal = Number(w.alive_total ?? (aliveNonPinned + alivePinned));
+  const eggFired = Boolean(w.egg_fired);
+
+  const badge = $("warmup-status-badge");
+  if (badge) {
+    let badgeText = "未启用";
+    let badgeCls = "badge badge-status-idle";
+    if (!armed && aliveTotal === 0 && !triggered) {
+      badgeText = "未启用";
+      badgeCls = "badge badge-status-idle";
+    } else if (armed && !triggered && aliveTotal === 0) {
+      badgeText = "待命中·等首位真人";
+      badgeCls = "badge badge-status-matching";
+    } else if (aliveNonPinned > 0) {
+      badgeText = `运行中·常规 ${aliveNonPinned}/10 + 常驻 ${alivePinned}`;
+      badgeCls = "badge badge-status-playing";
+    } else {
+      badgeText = `常规已退完·常驻 ${alivePinned}`;
+      badgeCls = "badge badge-status-idle";
+    }
+    badge.textContent = badgeText;
+    badge.className = badgeCls;
+  }
+
+  const peakEl = $("warmup-peak-humans");
+  if (peakEl) peakEl.textContent = String(peakHumans);
+
+  const aliveEl = $("warmup-alive-bots");
+  if (aliveEl) aliveEl.textContent = String(aliveTotal);
+
+  const eggEl = $("warmup-egg-status");
+  if (eggEl) {
+    eggEl.textContent = eggFired ? "已触发" : "未触发";
+    eggEl.className = eggFired ? "is-triggered" : "";
+  }
+
+  const stepInput = $("warmup-retire-step");
+  const eggInput = $("warmup-egg-trigger");
+  const megaInput = $("warmup-megaphone-text");
+  const stepChanged = state.lastWarmupRetireStep !== retireStep;
+  const eggChanged = state.lastWarmupEggTrigger !== eggTrigger;
+  const megaChanged = state.lastWarmupMegaphoneText !== megaphoneText;
+  if (!state.warmupSettingsSynced || forceSync || stepChanged || eggChanged || megaChanged) {
+    state.warmupSettingsSynced = true;
+    if (stepInput && document.activeElement !== stepInput && (forceSync || stepChanged)) {
+      stepInput.value = String(retireStep);
+      state.lastWarmupRetireStep = retireStep;
+    }
+    if (eggInput && document.activeElement !== eggInput && (forceSync || eggChanged)) {
+      eggInput.value = String(eggTrigger);
+      state.lastWarmupEggTrigger = eggTrigger;
+    }
+    if (megaInput && document.activeElement !== megaInput && (forceSync || megaChanged)) {
+      megaInput.value = megaphoneText;
+      state.lastWarmupMegaphoneText = megaphoneText;
+    }
+  }
+
+  const rosterBox = $("warmup-roster-chips");
+  if (rosterBox) {
+    const rawRoster = Array.isArray(w.roster) && w.roster.length ? w.roster : DEFAULT_WARMUP_ROSTER;
+    const html = rawRoster
+      .map((item) => {
+        if (typeof item === "string") {
+          const isPerm = item === "kskbl" || item === "219诗鬼";
+          return `<span class="warmup-chip${isPerm ? " is-permanent" : ""}">${escapeHtml(item)}${isPerm ? "(常驻)" : ""}</span>`;
+        }
+        const nick = String(item?.nickname ?? "");
+        const isPerm = Boolean(item?.pinned);
+        return `<span class="warmup-chip${isPerm ? " is-permanent" : ""}">${escapeHtml(nick)}${isPerm ? "(常驻)" : ""}</span>`;
+      })
+      .join("");
+    if (rosterBox.dataset.renderedSig !== html) {
+      rosterBox.dataset.renderedSig = html;
+      rosterBox.innerHTML = html;
+    }
+  }
+
+  const toggleBtn = $("btn-warmup-toggle");
+  if (toggleBtn) {
+    toggleBtn.textContent = armed ? "关闭自动暖场" : "开启自动暖场待命";
+    toggleBtn.className = armed ? "btn warmup-btn is-armed" : "btn btn-primary warmup-btn";
+  }
+}
+
+function readWarmupFormPayload(armed) {
+  const retire_step = Math.max(1, Math.min(50, Math.round(Number($("warmup-retire-step")?.value || 3))));
+  const egg_trigger_humans = Math.max(1, Math.min(200, Math.round(Number($("warmup-egg-trigger")?.value || 10))));
+  const megaphone_text = String($("warmup-megaphone-text")?.value || "").trim() || "何意味";
+  return {
+    armed: Boolean(armed),
+    retire_step,
+    egg_trigger_humans,
+    megaphone_text,
+  };
+}
+
+async function saveWarmupSettings(nextArmed, okMsg) {
+  const payload = readWarmupFormPayload(nextArmed);
+  try {
+    const res = await apiFetch("/api/arena/admin/warmup", {
+      method: "PUT",
+      body: payload,
+    });
+    if (res?.warmup) {
+      state.warmup = res.warmup;
+    } else if (res && typeof res === "object") {
+      state.warmup = { ...(state.warmup || {}), ...res, ...payload };
+    }
+    renderWarmupCard(true);
+    showToast(okMsg, "success");
+    await refreshLiveData({ silent: true });
+  } catch (err) {
+    showToast(err.message || "更新暖场设置失败", "error");
+  }
+}
 
 function statusLabel(status) {
   const map = {
@@ -611,7 +770,8 @@ function renderArenaLeaderboard() {
     ? rows.filter((player) => {
         const nick = String(player.nickname || "").toLowerCase();
         const pid = String(player.player_id || "").toLowerCase();
-        return nick.includes(query) || pid.includes(query);
+        const code = String(player.invite_code || "").toLowerCase();
+        return nick.includes(query) || pid.includes(query) || code.includes(query);
       })
     : rows;
 
@@ -624,6 +784,9 @@ function renderArenaLeaderboard() {
     .map((player) => {
       const pid = escapeHtml(player.player_id);
       const nick = escapeHtml(player.nickname);
+      const inviteCodeBadge = player.invite_code
+        ? `<span class="badge badge-code">#${escapeHtml(player.invite_code)}</span>`
+        : "";
       const coinsVal = Number(player.coins ?? 0);
       const bountyVal = Number(player.bounty_coins ?? 0);
       const passives = player.passives && typeof player.passives === "object" ? player.passives : {};
@@ -652,6 +815,7 @@ function renderArenaLeaderboard() {
           <td data-label="昵称">
             <div class="inline-controls">
               <span class="cell-main">${nick}</span>
+              ${inviteCodeBadge}
               ${player.is_bot ? '<span class="badge badge-ai">[AI]</span>' : '<span class="badge badge-human">真人</span>'}
             </div>
             <div class="mono-id">${pid}</div>
@@ -1487,6 +1651,112 @@ function bindEvents() {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+
+  // Tab 1: 课堂暖场剧本控制
+  const warmupToggleBtn = $("btn-warmup-toggle");
+  if (warmupToggleBtn) {
+    warmupToggleBtn.addEventListener("click", () => {
+      const nextArmed = !Boolean(state.warmup?.armed);
+      saveWarmupSettings(
+        nextArmed,
+        nextArmed ? "已开启自动暖场待命，等待首位真人进场" : "已关闭自动暖场",
+      );
+    });
+  }
+
+  ["warmup-retire-step", "warmup-egg-trigger", "warmup-megaphone-text"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const curArmed = Boolean(state.warmup?.armed);
+        saveWarmupSettings(curArmed, "暖场参数已保存");
+      }
+    });
+  });
+
+  const warmupTriggerBtn = $("btn-warmup-trigger");
+  if (warmupTriggerBtn) {
+    warmupTriggerBtn.addEventListener("click", async () => {
+      warmupTriggerBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/arena/admin/warmup/trigger", { method: "POST" });
+        if (res?.warmup) {
+          state.warmup = res.warmup;
+          renderWarmupCard(true);
+        }
+        showToast("已手动触发 12 假人暖场剧本", "success");
+        await refreshLiveData({ silent: true });
+      } catch (err) {
+        showToast(err.message || "手动触发暖场失败", "error");
+      } finally {
+        warmupTriggerBtn.disabled = false;
+      }
+    });
+  }
+
+  const warmupPreviewAllBtn = $("btn-warmup-preview-all");
+  if (warmupPreviewAllBtn) {
+    warmupPreviewAllBtn.addEventListener("click", async () => {
+      warmupPreviewAllBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/arena/admin/warmup/preview-all", { method: "POST" });
+        if (res?.warmup) {
+          state.warmup = res.warmup;
+          renderWarmupCard(true);
+        }
+        showToast("已演练全部事件：12 假人入场 + kskbl 大喇叭 + 3.5秒后悬赏 219诗鬼", "success");
+        await refreshLiveData({ silent: true });
+      } catch (err) {
+        showToast(err.message || "一键演练失败", "error");
+      } finally {
+        warmupPreviewAllBtn.disabled = false;
+      }
+    });
+  }
+
+  const warmupResetAllBtn = $("btn-warmup-reset-all");
+  if (warmupResetAllBtn) {
+    warmupResetAllBtn.addEventListener("click", async () => {
+      if (!window.confirm("确认清空全部暖场假人、榜单与播报，并立即进入首位真人触发待命？")) return;
+      warmupResetAllBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/arena/admin/warmup/reset-all", { method: "POST" });
+        if (res?.warmup) {
+          state.warmup = res.warmup;
+          renderWarmupCard(true);
+        }
+        showToast("已全重置并进入待命：首位真人起名入场即触发 12 假人", "success");
+        await refreshLiveData({ silent: true });
+      } catch (err) {
+        showToast(err.message || "一键全重置失败", "error");
+      } finally {
+        warmupResetAllBtn.disabled = false;
+      }
+    });
+  }
+
+  const warmupClearBtn = $("btn-warmup-clear");
+  if (warmupClearBtn) {
+    warmupClearBtn.addEventListener("click", async () => {
+      if (!window.confirm("确认清空全部暖场假人吗？")) return;
+      warmupClearBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/arena/admin/warmup/clear", { method: "POST" });
+        if (res?.warmup) {
+          state.warmup = res.warmup;
+          renderWarmupCard(true);
+        }
+        showToast("已清空全部暖场假人", "success");
+        await refreshLiveData({ silent: true });
+      } catch (err) {
+        showToast(err.message || "清空暖场假人失败", "error");
+      } finally {
+        warmupClearBtn.disabled = false;
+      }
+    });
+  }
 
   // Tab 1: 机器人预设与滑块联动
   $("bot-persona").addEventListener("change", (event) => {

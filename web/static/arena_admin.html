@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F6F9" />
   <title>厚德大道 Arena | 运营与实时控制台</title>
-  <link rel="stylesheet" href="/static/css/arena_admin.css?v=3" />
+  <link rel="stylesheet" href="/static/css/arena_admin.css?v=4" />
 </head>
 <body>
   <!-- 全局提示横幅 -->
@@ -167,6 +167,106 @@
 
     <!-- Tab 1: 机器人管理 -->
     <section class="tab-panel is-active" id="panel-bots" role="tabpanel" aria-labelledby="tab-btn-bots">
+      <!-- 课堂暖场剧本控制卡 -->
+      <article class="card warmup-card">
+        <div class="card-head warmup-card-head">
+          <div>
+            <h2 class="card-title">课堂暖场剧本（12 假人 + 10 人彩蛋）</h2>
+            <p class="card-desc">开启待命后首位真人进场触发 12 假人，每增加 N 名真人自动退场 1 个常规假人（kskbl、219诗鬼常驻）。</p>
+          </div>
+          <span class="badge badge-status-idle" id="warmup-status-badge">未启用</span>
+        </div>
+
+        <div class="warmup-kpi-row">
+          <div class="warmup-kpi-pill">
+            <span>历史峰值真人</span>
+            <strong id="warmup-peak-humans">0</strong>
+          </div>
+          <div class="warmup-kpi-pill">
+            <span>存活暖场假人</span>
+            <strong id="warmup-alive-bots">0</strong>
+          </div>
+          <div class="warmup-kpi-pill">
+            <span>10人彩蛋</span>
+            <strong id="warmup-egg-status">未触发</strong>
+          </div>
+        </div>
+
+        <div class="warmup-controls-grid">
+          <div class="form-field">
+            <label class="field-label" for="warmup-retire-step">退场步长 (每 N 真人退 1 个)</label>
+            <input
+              id="warmup-retire-step"
+              type="number"
+              min="1"
+              max="50"
+              step="1"
+              value="3"
+              class="text-input"
+            />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="warmup-egg-trigger">彩蛋触发人数</label>
+            <input
+              id="warmup-egg-trigger"
+              type="number"
+              min="1"
+              max="200"
+              step="1"
+              value="10"
+              class="text-input"
+            />
+          </div>
+          <div class="form-field">
+            <label class="field-label" for="warmup-megaphone-text">kskbl 大喇叭文案</label>
+            <input
+              id="warmup-megaphone-text"
+              type="text"
+              maxlength="36"
+              value="何意味"
+              placeholder="何意味"
+              class="text-input"
+            />
+          </div>
+        </div>
+
+        <div class="warmup-roster-row">
+          <span class="warmup-roster-label">固定名单 (12)：</span>
+          <div class="warmup-roster-chips" id="warmup-roster-chips">
+            <span class="warmup-chip">乐乐</span>
+            <span class="warmup-chip">111</span>
+            <span class="warmup-chip">.</span>
+            <span class="warmup-chip">ppp</span>
+            <span class="warmup-chip">daddy</span>
+            <span class="warmup-chip">一直烦串不串</span>
+            <span class="warmup-chip is-permanent">kskbl(常驻)</span>
+            <span class="warmup-chip">CA</span>
+            <span class="warmup-chip is-permanent">219诗鬼(常驻)</span>
+            <span class="warmup-chip">悲子</span>
+            <span class="warmup-chip">柳园第一深情</span>
+            <span class="warmup-chip">奶蛋</span>
+          </div>
+        </div>
+
+        <div class="warmup-actions-row">
+          <button type="button" class="btn btn-primary warmup-btn" id="btn-warmup-preview-all">
+            一键开始全部事件
+          </button>
+          <button type="button" class="btn btn-danger-outline warmup-btn" id="btn-warmup-reset-all">
+            一键全重置并待命
+          </button>
+          <button type="button" class="btn btn-secondary warmup-btn" id="btn-warmup-toggle">
+            开启自动暖场待命
+          </button>
+          <button type="button" class="btn btn-secondary warmup-btn" id="btn-warmup-trigger">
+            立即手动触发 12 假人
+          </button>
+          <button type="button" class="btn btn-danger-outline warmup-btn" id="btn-warmup-clear">
+            清空全部暖场假人
+          </button>
+        </div>
+      </article>
+
       <div class="panel-grid-bots">
         <!-- 创建机器人表单 -->
         <article class="card">
@@ -1100,6 +1200,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_admin.js?v=6"></script>
+  <script type="module" src="/static/js/arena_admin.js?v=8"></script>
 </body>
 </html>

@@ -577,3 +577,184 @@ def test_docs_disabled_analyze_hardening_and_admin_rate_limit(tmp_path: Path, mo
             assert resp.status_code == 403
         blocked = client.get("/api/arena/admin/auth", headers={"X-Admin-Token": "test-secret"})
         assert blocked.status_code == 429
+
+
+def test_admin_warmup_full_lifecycle_easter_egg_and_clear(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import web.server.arena_hub as arena_hub_mod
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(arena_hub_mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    headers = {"X-Admin-Token": "test-secret"}
+    app, _ = _make_isolated_app(tmp_path)
+    hub = app.state.arena_hub
+
+    with TestClient(app) as client:
+        # Default warmup state is unarmed
+        ov0 = client.get("/api/arena/admin/overview", headers=headers).json()
+        w0 = ov0["warmup"]
+        assert w0["armed"] is False
+        assert w0["triggered"] is False
+        assert w0["retire_step"] == 3
+        assert w0["egg_trigger_humans"] == 10
+        assert w0["megaphone_text"] == "何意味"
+        assert len(w0["roster"]) == 12
+        roster_names = [r["nickname"] for r in w0["roster"]]
+        assert "." in roster_names
+        assert "一直烦串不串" in roster_names
+        assert "kskbl" in roster_names
+        assert "219诗鬼" in roster_names
+
+        # Strict validation -> 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"armed": "yes"}).status_code == 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"retire_step": 0}).status_code == 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"retire_step": True}).status_code == 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"egg_trigger_humans": 1}).status_code == 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"megaphone_text": ""}).status_code == 422
+        assert client.put("/api/arena/admin/warmup", headers=headers, json={"megaphone_text": "x" * 37}).status_code == 422
+
+        # Arm warmup
+        arm = client.put("/api/arena/admin/warmup", headers=headers, json={"armed": True})
+        assert arm.status_code == 200
+        assert arm.json()["warmup"]["armed"] is True
+
+        # 1st human joins -> 12 warmup bots spawn immediately
+        with client.websocket_connect("/ws/arena") as ws1:
+            ws1.send_json({"type": "join", "player_id": "p_w_1", "nickname": "Stu1"})
+            _recv_until_type(ws1, {"joined"})
+
+            ov1 = client.get("/api/arena/admin/overview", headers=headers).json()
+            w1 = ov1["warmup"]
+            assert w1["triggered"] is True
+            assert w1["peak_humans"] == 1
+            assert w1["alive_total"] == 12
+            assert w1["alive_non_pinned"] == 10
+            assert w1["alive_pinned"] == 2
+            bots_list = client.get("/api/arena/admin/bots", headers=headers).json()["bots"]
+            assert len(bots_list) == 12
+            bot_names = {b["nickname"] for b in bots_list}
+            assert {".", "一直烦串不串", "kskbl", "219诗鬼"}.issubset(bot_names)
+            assert all(len(b["invite_code"]) == 4 and b["invite_code"].isdigit() for b in bots_list)
+
+            # Simulate humans #2..#10 joining (keeping ws connections in hub via PlayerSession with dummy ws)
+            class _DummyWs:
+                async def send_text(self, text: str) -> None:
+                    pass
+
+                async def close(self, code: int = 1000) -> None:
+                    pass
+
+            for idx in range(2, 11):
+                pid = f"p_w_{idx}"
+                hub.players[pid] = arena_hub_mod.PlayerSession(
+                    player_id=pid,
+                    invite_code=hub._allocate_invite_code(),
+                    ws=_DummyWs(),  # type: ignore[arg-type]
+                )
+                asyncio.run(
+                    hub.handle_message(pid, json.dumps({"type": "join", "player_id": pid, "nickname": f"Stu{idx}"}))
+                )
+
+            w10 = hub.get_warmup_state()
+            assert w10["peak_humans"] == 10
+            assert w10["alive_non_pinned"] == 7  # 10 - (10-1)//3 = 7
+            assert w10["alive_pinned"] == 2
+            assert w10["egg_fired"] is True
+
+            # kskbl broadcast "何意味" megaphone immediately
+            mega_anns = [a for a in hub.announcements if a["kind"] == "megaphone"]
+            assert len(mega_anns) == 1
+            assert mega_anns[0]["sender"] == "kskbl"
+            assert mega_anns[0]["text"] == "何意味"
+
+            # Advance clock 3.5s and tick -> another warmup bot places +40 bounty on 219诗鬼
+            clock["t"] += 3.5
+            asyncio.run(hub._tick_once())
+            bounty_anns = [a for a in hub.announcements if a["kind"] == "bounty"]
+            assert len(bounty_anns) == 1
+            b_ann = bounty_anns[0]
+            assert b_ann["target_name"] == "219诗鬼"
+            assert b_ann["bounty_coins"] == 40
+            assert b_ann["sender"] != "219诗鬼"
+            assert b_ann["text"] == f"{b_ann['sender']} 给 219诗鬼 挂了 +40 金币悬赏！"
+
+            # Humans #11..#31 join -> all 10 non-pinned retired, kskbl & 219诗鬼 stay active
+            for idx in range(11, 32):
+                pid = f"p_w_{idx}"
+                hub.players[pid] = arena_hub_mod.PlayerSession(
+                    player_id=pid,
+                    invite_code=hub._allocate_invite_code(),
+                    ws=_DummyWs(),  # type: ignore[arg-type]
+                )
+                asyncio.run(
+                    hub.handle_message(pid, json.dumps({"type": "join", "player_id": pid, "nickname": f"Stu{idx}"}))
+                )
+
+            w31 = hub.get_warmup_state()
+            assert w31["peak_humans"] == 31
+            assert w31["alive_non_pinned"] == 0
+            assert w31["alive_pinned"] == 2
+            assert w31["alive_total"] == 2
+            alive_names = {b.nickname for b in hub.bots.values() if b.is_warmup}
+            assert alive_names == {"kskbl", "219诗鬼"}
+
+        # Disconnect simulated humans before testing manual trigger/clear with empty room
+        for idx in range(2, 32):
+            pid = f"p_w_{idx}"
+            if pid in hub.players:
+                hub.players[pid].ws = None
+
+        # Reset leaderboard resets warmup trigger/peak/egg state while keeping armed=True
+        rst = client.post(
+            "/api/arena/admin/leaderboard/reset",
+            headers=headers,
+            json={"target": "arena", "keep_bots": True},
+        )
+        assert rst.status_code == 200
+        w_rst = hub.get_warmup_state()
+        assert w_rst["armed"] is True
+        assert w_rst["triggered"] is False
+        assert w_rst["peak_humans"] == 0
+        assert w_rst["egg_fired"] is False
+
+        # Manual trigger & clear endpoints
+        trig = client.post("/api/arena/admin/warmup/trigger", headers=headers)
+        assert trig.status_code == 200
+        assert trig.json()["warmup"]["triggered"] is True
+        assert trig.json()["warmup"]["alive_total"] == 12
+
+        clr = client.post("/api/arena/admin/warmup/clear", headers=headers)
+        assert clr.status_code == 200
+        assert clr.json()["removed"] == 12
+        w_clr = clr.json()["warmup"]
+        assert w_clr["armed"] is False
+        assert w_clr["triggered"] is False
+        assert w_clr["peak_humans"] == 0
+        assert w_clr["egg_fired"] is False
+        assert w_clr["alive_total"] == 0
+
+        # One-click preview-all fires 12 bots + kskbl megaphone + schedules 219诗鬼 bounty
+        prev = client.post("/api/arena/admin/warmup/preview-all", headers=headers)
+        assert prev.status_code == 200
+        w_prev = prev.json()["warmup"]
+        assert w_prev["armed"] is True
+        assert w_prev["triggered"] is True
+        assert w_prev["alive_total"] == 12
+        assert w_prev["egg_fired"] is True
+        assert any(a["kind"] == "megaphone" and a["sender"] == "kskbl" and a["text"] == "何意味" for a in hub.announcements)
+
+        clock["t"] += 3.5
+        asyncio.run(hub._tick_once())
+        assert any(a["kind"] == "bounty" and a["target_name"] == "219诗鬼" and a["bounty_coins"] == 40 for a in hub.announcements)
+
+        # One-click reset-all clears bots, announcements, leaderboard, and arms standby for 1st real human
+        rst_all = client.post("/api/arena/admin/warmup/reset-all", headers=headers)
+        assert rst_all.status_code == 200
+        w_ra = rst_all.json()["warmup"]
+        assert w_ra["armed"] is True
+        assert w_ra["triggered"] is False
+        assert w_ra["peak_humans"] == 0
+        assert w_ra["egg_fired"] is False
+        assert w_ra["alive_total"] == 0
+        assert len(hub.announcements) == 0

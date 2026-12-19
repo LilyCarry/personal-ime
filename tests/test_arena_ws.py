@@ -1331,3 +1331,180 @@ def test_arena_identity_validation_and_unsolicited_decline_ignored(tmp_path: Pat
             ws_a.send_json({"type": "ping", "client_ts": 77.0})
             msg = _recv_until_type(ws_a, {"pong", "challenge_declined"})
             assert msg["type"] == "pong"
+
+
+def test_arena_literal_dot_nickname_and_duplicate_resolution(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_TOKEN", "test-secret")
+    app = create_app(db_path=tmp_path / "nick_dup.db")
+
+    with TestClient(app) as client:
+        hub = app.state.arena_hub
+        # Spawn an idle bot named ".", a bot-vs-bot pair ("BotX" vs "BotY"), and a bot named "DupHuman#2"
+        r1 = hub.create_bots(nickname=".", skill_cps=3.0)
+        dot_bot_id = r1[0]["bot_id"]
+        r2 = hub.create_bots(nickname="BotX", skill_cps=3.0)
+        r3 = hub.create_bots(nickname="BotY", skill_cps=3.0)
+        bx_id, by_id = r2[0]["bot_id"], r3[0]["bot_id"]
+        hub._start_room(hub.players[bx_id], hub.players[by_id])
+        r4 = hub.create_bots(nickname="Alice#2", skill_cps=3.0)
+        a2_bot_id = r4[0]["bot_id"]
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_dot,
+            client.websocket_connect("/ws/arena") as ws_bx,
+            client.websocket_connect("/ws/arena") as ws_a1,
+            client.websocket_connect("/ws/arena") as ws_a2,
+            client.websocket_connect("/ws/arena") as ws_long1,
+            client.websocket_connect("/ws/arena") as ws_long2,
+        ):
+            # Literal "." passes moderation, evicts the "." bot, gives human exact name
+            ws_dot.send_json({"type": "join", "player_id": "p_dot", "nickname": "."})
+            j_dot = _recv_until_type(ws_dot, {"joined"})
+            assert j_dot["nickname"] == "."
+            assert j_dot["nickname_adjusted"] is False
+            assert dot_bot_id not in hub.bots
+            assert dot_bot_id not in hub.players
+
+            # Colliding with bot in bot-vs-bot room evicts bot and tears down room cleanly
+            ws_bx.send_json({"type": "join", "player_id": "p_bx", "nickname": "BotX"})
+            j_bx = _recv_until_type(ws_bx, {"joined"})
+            assert j_bx["nickname"] == "BotX"
+            assert j_bx["nickname_adjusted"] is False
+            assert bx_id not in hub.bots
+            assert hub.players[by_id].status == "idle"
+            assert hub.players[by_id].room_id is None
+
+            # Human colliding with another human gets #2 (evicting bot named Alice#2 too)
+            ws_a1.send_json({"type": "join", "player_id": "p_al1", "nickname": "Alice"})
+            j_a1 = _recv_until_type(ws_a1, {"joined"})
+            assert j_a1["nickname"] == "Alice"
+            assert j_a1["nickname_adjusted"] is False
+
+            # Same player re-sending join keeps own nickname with nickname_adjusted=False
+            ws_a1.send_json({
+                "type": "join",
+                "player_id": "p_al1",
+                "nickname": "Alice",
+                "session_token": j_a1["session_token"],
+            })
+            j_a1_again = _recv_until_type(ws_a1, {"joined"})
+            assert j_a1_again["nickname"] == "Alice"
+            assert j_a1_again["nickname_adjusted"] is False
+            assert j_a1_again["invite_code"] == j_a1["invite_code"]
+
+            ws_a2.send_json({"type": "join", "player_id": "p_al2", "nickname": "Alice"})
+            j_a2 = _recv_until_type(ws_a2, {"joined"})
+            assert j_a2["nickname"] == "Alice#2"
+            assert j_a2["nickname_adjusted"] is True
+            assert a2_bot_id not in hub.bots
+
+            # 16-char nickname truncates base to 14 chars when appending #2
+            long_nick = "一二三四五六七八九十甲乙丙丁戊己"
+            assert len(long_nick) == 16
+            ws_long1.send_json({"type": "join", "player_id": "p_l1", "nickname": long_nick})
+            j_l1 = _recv_until_type(ws_long1, {"joined"})
+            assert j_l1["nickname"] == long_nick
+            ws_long2.send_json({"type": "join", "player_id": "p_l2", "nickname": long_nick})
+            j_l2 = _recv_until_type(ws_long2, {"joined"})
+            assert j_l2["nickname"] == f"{long_nick[:14]}#2"
+            assert len(j_l2["nickname"]) == 16
+            assert j_l2["nickname_adjusted"] is True
+
+
+def test_arena_bot_name_collision_during_human_match_retires_on_end(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "bot_retire_match.db")
+    with TestClient(app) as client:
+        hub = app.state.arena_hub
+        created = hub.create_bots(nickname="BusyBot", skill_cps=3.0)
+        bot_id = created[0]["bot_id"]
+
+        with (
+            client.websocket_connect("/ws/arena") as ws_h1,
+            client.websocket_connect("/ws/arena") as ws_h2,
+        ):
+            ws_h1.send_json({"type": "join", "player_id": "p_h1", "nickname": "HostOne", "role_pref": "police"})
+            _recv_until_type(ws_h1, {"joined"})
+            ws_h1.send_json({"type": "challenge", "target_id": bot_id})
+            m = _recv_until_type(ws_h1, {"match_found"})
+            rid = m["room_id"]
+
+            # Second human takes "BusyBot" while bot is in a human match
+            ws_h2.send_json({"type": "join", "player_id": "p_h2", "nickname": "BusyBot"})
+            j_h2 = _recv_until_type(ws_h2, {"joined"})
+            assert j_h2["nickname"] == "BusyBot"
+            assert j_h2["nickname_adjusted"] is False
+
+            assert bot_id in hub.bots
+            assert hub.bots[bot_id].warmup_retiring is True
+            assert hub.bots[bot_id].nickname == "BusyBot_离场"
+            assert hub.rooms[rid].thief_name == "BusyBot_离场" or hub.rooms[rid].police_name == "BusyBot_离场"
+
+            # Match finishes -> retiring bot vanishes immediately
+            ws_h1.send_json({"type": "quit_match"})
+            _recv_until_type(ws_h1, {"match_end"})
+            assert bot_id not in hub.bots
+            assert bot_id not in hub.players
+
+
+def test_arena_invite_code_and_challenge_by_code(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "invite_code.db")
+    with TestClient(app) as client:
+        with (
+            client.websocket_connect("/ws/arena") as ws_a,
+            client.websocket_connect("/ws/arena") as ws_b,
+            client.websocket_connect("/ws/arena") as ws_c,
+        ):
+            ws_a.send_json({"type": "join", "player_id": "p_ic_a", "nickname": "CodeA", "role_pref": "police"})
+            j_a = _recv_until_type(ws_a, {"joined"})
+            code_a = j_a["invite_code"]
+            assert len(code_a) == 4 and code_a.isdigit()
+
+            ws_b.send_json({"type": "join", "player_id": "p_ic_b", "nickname": "CodeB", "role_pref": "thief"})
+            j_b = _recv_until_type(ws_b, {"joined"})
+            code_b = j_b["invite_code"]
+            assert len(code_b) == 4 and code_b.isdigit() and code_b != code_a
+
+            snap_b = _recv_until_type(ws_b, {"lobby_snapshot"})
+            lb_by_id = {row["player_id"]: row for row in snap_b["leaderboard"]}
+            assert lb_by_id["p_ic_a"]["invite_code"] == code_a
+            assert lb_by_id["p_ic_b"]["invite_code"] == code_b
+
+            # Reconnect preserves invite_code
+            with client.websocket_connect("/ws/arena") as ws_a2:
+                ws_a2.send_json({
+                    "type": "join",
+                    "player_id": "p_ic_a",
+                    "nickname": "CodeA",
+                    "session_token": j_a["session_token"],
+                })
+                j_a2 = _recv_until_type(ws_a2, {"joined"})
+                assert j_a2["invite_code"] == code_a
+
+                # Invalid code -> target_not_found
+                ws_a2.send_json({"type": "challenge", "target_code": "#0000"})
+                e_nf = _recv_until_type(ws_a2, {"error"})
+                assert e_nf["code"] == "target_not_found"
+                assert e_nf["message"] == "未找到该编号玩家或对方已离线"
+
+                # Self code -> cannot_challenge_self
+                ws_a2.send_json({"type": "challenge", "target_code": f" #{code_a} "})
+                e_self = _recv_until_type(ws_a2, {"error"})
+                assert e_self["code"] == "cannot_challenge_self"
+                assert e_self["message"] == "不能向自己发起约战"
+
+                # Valid target_code with leading "#" and spaces -> incoming_challenge & match start
+                ws_a2.send_json({"type": "challenge", "target_code": f" #{code_b} "})
+                inc = _recv_until_type(ws_b, {"incoming_challenge"})
+                assert inc["challenger_id"] == "p_ic_a"
+                ws_b.send_json({"type": "accept_challenge", "challenger_id": "p_ic_a"})
+                m_a = _recv_until_type(ws_a2, {"match_found"})
+                m_b = _recv_until_type(ws_b, {"match_found"})
+                assert m_a["room_id"] == m_b["room_id"]
+
+                # Challenging busy player by invite_code -> target_busy
+                ws_c.send_json({"type": "join", "player_id": "p_ic_c", "nickname": "CodeC"})
+                _recv_until_type(ws_c, {"joined"})
+                ws_c.send_json({"type": "challenge", "target_code": code_b})
+                e_busy = _recv_until_type(ws_c, {"error"})
+                assert e_busy["code"] == "target_busy"
+                assert e_busy["message"] == "对方正在对局中，可从榜单观战排队"

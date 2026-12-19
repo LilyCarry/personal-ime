@@ -51,6 +51,21 @@ PLAYER_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{2,48}$")
 RESERVED_PID_PREFIXES = ("bot_", "ghost_", "conn_")
 TIER_RANK: dict[str, int] = {"A": 1, "S": 2, "SS": 3, "SSR": 4}
 
+DEFAULT_WARMUP_ROSTER: list[dict[str, Any]] = [
+    {"nickname": "乐乐", "skill_cps": 3.6, "typo_rate": 0.13, "role_pref": "auto", "pinned": False},
+    {"nickname": "111", "skill_cps": 2.6, "typo_rate": 0.19, "role_pref": "police", "pinned": False},
+    {"nickname": ".", "skill_cps": 2.8, "typo_rate": 0.18, "role_pref": "thief", "pinned": False},
+    {"nickname": "ppp", "skill_cps": 3.8, "typo_rate": 0.12, "role_pref": "auto", "pinned": False},
+    {"nickname": "daddy", "skill_cps": 4.9, "typo_rate": 0.08, "role_pref": "police", "pinned": False},
+    {"nickname": "一直烦串不串", "skill_cps": 3.5, "typo_rate": 0.14, "role_pref": "thief", "pinned": False},
+    {"nickname": "kskbl", "skill_cps": 5.1, "typo_rate": 0.07, "role_pref": "police", "pinned": True},
+    {"nickname": "CA", "skill_cps": 4.8, "typo_rate": 0.09, "role_pref": "auto", "pinned": False},
+    {"nickname": "219诗鬼", "skill_cps": 4.0, "typo_rate": 0.12, "role_pref": "thief", "pinned": True},
+    {"nickname": "悲子", "skill_cps": 2.9, "typo_rate": 0.17, "role_pref": "auto", "pinned": False},
+    {"nickname": "柳园第一深情", "skill_cps": 4.2, "typo_rate": 0.11, "role_pref": "police", "pinned": False},
+    {"nickname": "奶蛋", "skill_cps": 2.5, "typo_rate": 0.20, "role_pref": "thief", "pinned": False},
+]
+
 SHOP_CATALOG: list[dict[str, Any]] = [
     {
         "id": "megaphone",
@@ -426,6 +441,7 @@ def roll_draft(
 class PlayerSession:
     player_id: str
     nickname: str = ""
+    invite_code: str = ""
     role_pref: str = "auto"
     ws: WebSocket | None = None
     reliable_queue: deque[tuple[str, int]] = field(default_factory=deque)
@@ -475,6 +491,9 @@ class BotProfile:
     auto_queue: bool = True
     enabled: bool = True
     next_action_at: float = 0.0
+    is_warmup: bool = False
+    warmup_pinned: bool = False
+    warmup_retiring: bool = False
 
 
 @dataclass
@@ -582,6 +601,15 @@ class ArenaHub:
         self._announcement_seq = 0
         self.megaphone_muted = False
         self.megaphone_cooldown_sec = 3.0
+
+        self.warmup_armed: bool = False
+        self.warmup_triggered: bool = False
+        self.warmup_retire_step: int = 3
+        self.warmup_peak_humans: int = 0
+        self.warmup_egg_trigger_humans: int = 10
+        self.warmup_egg_fired: bool = False
+        self.warmup_egg_bounty_due_at: float | None = None
+        self.warmup_megaphone_text: str = "何意味"
 
         self._leaderboard_dirty = True
         self._leaderboard_cache_full: list[dict[str, Any]] = []
@@ -850,14 +878,274 @@ class ArenaHub:
         self.skip_draft_bonus = int(rogue_cfg.get("skip_draft_bonus_score", 15))
         self.bounty_win_streak = int(rogue_cfg.get("bounty_win_streak", 3))
 
+    def _allocate_invite_code(self) -> str:
+        used = {p.invite_code for p in self.players.values() if p.invite_code}
+        for _ in range(64):
+            code = str(self._rng.randint(1000, 9999))
+            if code not in used:
+                return code
+        if len(used) < 9000:
+            for num in range(1000, 10000):
+                code = str(num)
+                if code not in used:
+                    return code
+        while True:
+            code = str(self._rng.randint(10000, 99999))
+            if code not in used:
+                return code
+
     def _human_online_count(self) -> int:
         return sum(1 for p in self.players.values() if p.ws is not None)
+
+    def _named_human_count(self) -> int:
+        return sum(1 for p in self.players.values() if not p.is_bot and p.nickname and p.ws is not None)
 
     def _bot_online_count(self) -> int:
         return sum(1 for p in self.players.values() if p.is_bot and p.bot_enabled)
 
     def _online_count(self) -> int:
         return self._human_online_count() + self._bot_online_count()
+
+    def _is_human_in_room_side(self, player_id: str, is_ghost: bool) -> bool:
+        if is_ghost:
+            return False
+        sess = self.players.get(player_id)
+        return sess is not None and not sess.is_bot
+
+    def _is_bot_vs_bot_room(self, room: MatchRoom) -> bool:
+        return (
+            not self._is_human_in_room_side(room.police_id, room.police_is_ghost)
+            and not self._is_human_in_room_side(room.thief_id, room.thief_is_ghost)
+        )
+
+    def _teardown_bot_vs_bot_room(
+        self,
+        room: MatchRoom,
+        *,
+        skip_bot_id: str | None = None,
+        now: float | None = None,
+    ) -> None:
+        ts = now if now is not None else time.monotonic()
+        room.finished = True
+        self.rooms.pop(room.room_id, None)
+        room.challenger_queue.clear()
+        spec_end_frame = _pack_frame(
+            _json_dumps(
+                {
+                    "type": "spectate_end",
+                    "room_id": room.room_id,
+                    "winner_role": "",
+                    "reason": "room_closed",
+                    "elapsed_sec": round(max(0.0, ts - room.started_at), 2),
+                }
+            )
+        )
+        for spec_id in list(room.spectators):
+            spec_sess = self.players.get(spec_id)
+            if spec_sess is not None:
+                spec_sess.spectate_room_id = None
+                if spec_sess.status == "spectating":
+                    spec_sess.status = "idle"
+                self._enqueue(spec_sess, spec_end_frame, droppable=False)
+        room.spectators.clear()
+        for side_id, is_ghost in ((room.police_id, room.police_is_ghost), (room.thief_id, room.thief_is_ghost)):
+            if is_ghost or side_id == skip_bot_id:
+                continue
+            other = self.players.get(side_id)
+            if other is not None and other.room_id == room.room_id:
+                other.room_id = None
+                other.pending_draft = None
+                other.draft_deadline = 0.0
+                other.status = "idle"
+                other_bot = self.bots.get(side_id)
+                if other_bot is not None:
+                    other_bot.next_action_at = ts + self._bot_rng.uniform(0.5, 1.5)
+        self._mark_leaderboard_dirty()
+
+    def _evict_bot_for_name_collision(self, bot_id: str, *, now: float | None = None) -> bool:
+        bot = self.bots.get(bot_id)
+        sess = self.players.get(bot_id)
+        if bot is None or sess is None:
+            return False
+        ts = now if now is not None else time.monotonic()
+        room = self.rooms.get(sess.room_id) if sess.room_id else None
+        if room is not None and not self._is_bot_vs_bot_room(room):
+            bot.warmup_retiring = True
+            bot.auto_queue = False
+            temp_name = f"{bot.nickname[:12]}_离场"
+            bot.nickname = temp_name
+            sess.nickname = temp_name
+            if room.police_id == bot_id:
+                room.police_name = temp_name
+            if room.thief_id == bot_id:
+                room.thief_name = temp_name
+            if bot_id in self.match_queue:
+                self.match_queue.remove(bot_id)
+            self._mark_leaderboard_dirty()
+            return False
+        if room is not None:
+            self._teardown_bot_vs_bot_room(room, skip_bot_id=bot_id, now=ts)
+        return self.delete_bot(bot_id)
+
+    def _find_warmup_bot(self, nickname: str, *, include_retiring: bool = False) -> BotProfile | None:
+        for bot in self.bots.values():
+            if not bot.is_warmup or bot.nickname != nickname:
+                continue
+            if not include_retiring and bot.warmup_retiring:
+                continue
+            return bot
+        return None
+
+    def _any_alive_warmup_bot(self) -> BotProfile | None:
+        for bot in self.bots.values():
+            if bot.is_warmup and not bot.warmup_retiring:
+                return bot
+        return None
+
+    def _retire_one_warmup_bot(self, candidates: list[BotProfile], *, now: float) -> bool:
+        if not candidates:
+            return False
+        # Priority 1: idle / matching / drafting (not inside an active room)
+        for bot in candidates:
+            sess = self.players.get(bot.bot_id)
+            if sess is None or not sess.room_id or sess.room_id not in self.rooms:
+                self.delete_bot(bot.bot_id)
+                return True
+        # Priority 2: inside a bot-vs-bot room
+        for bot in candidates:
+            sess = self.players.get(bot.bot_id)
+            room = self.rooms.get(sess.room_id) if (sess and sess.room_id) else None
+            if room is not None and self._is_bot_vs_bot_room(room):
+                self._teardown_bot_vs_bot_room(room, skip_bot_id=bot.bot_id, now=now)
+                self.delete_bot(bot.bot_id)
+                return True
+        # Priority 3: inside a match with a real human -> retire gracefully on match end
+        victim = candidates[0]
+        victim.warmup_retiring = True
+        victim.auto_queue = False
+        if victim.bot_id in self.match_queue:
+            self.match_queue.remove(victim.bot_id)
+        self._mark_leaderboard_dirty()
+        return True
+
+    def _trigger_warmup(self, now: float | None = None) -> int:
+        ts = now if now is not None else time.monotonic()
+        taken_human = {p.nickname for p in self.players.values() if not p.is_bot and p.nickname}
+        existing_warmup = {b.nickname for b in self.bots.values() if b.is_warmup and not b.warmup_retiring}
+        spawned = 0
+        for entry in DEFAULT_WARMUP_ROSTER:
+            name = str(entry["nickname"])
+            if name in taken_human or name in existing_warmup:
+                continue
+            bot_id = "bot_" + uuid.uuid4().hex[:6]
+            role_pref = str(entry["role_pref"])
+            bot = BotProfile(
+                bot_id=bot_id,
+                nickname=name,
+                role_pref=role_pref,
+                skill_cps=float(entry["skill_cps"]),
+                typo_rate=float(entry["typo_rate"]),
+                persona="chill",
+                auto_queue=True,
+                enabled=True,
+                next_action_at=ts + self._bot_rng.uniform(0.3, 1.5),
+                is_warmup=True,
+                warmup_pinned=bool(entry["pinned"]),
+                warmup_retiring=False,
+            )
+            sess = PlayerSession(
+                player_id=bot_id,
+                nickname=name,
+                invite_code=self._allocate_invite_code(),
+                role_pref=role_pref,
+                status="idle",
+                is_bot=True,
+                bot_enabled=True,
+            )
+            self.bots[bot_id] = bot
+            self.players[bot_id] = sess
+            spawned += 1
+        self.warmup_triggered = True
+        cur_humans = self._named_human_count()
+        self.warmup_peak_humans = max(self.warmup_peak_humans, max(1, cur_humans) if cur_humans > 0 else 0)
+        self._mark_leaderboard_dirty()
+        self.peak_online = max(self.peak_online, self._online_count())
+        self._update_warmup_lifecycle(ts)
+        return spawned
+
+    def _update_warmup_lifecycle(self, now: float) -> None:
+        if not self.warmup_triggered:
+            return
+        cur_humans = self._named_human_count()
+        if cur_humans > self.warmup_peak_humans:
+            self.warmup_peak_humans = cur_humans
+        desired_non_pinned = max(
+            0,
+            10 - max(0, (self.warmup_peak_humans - 1) // max(1, self.warmup_retire_step)),
+        )
+        while True:
+            alive_non_pinned = [
+                b
+                for b in self.bots.values()
+                if b.is_warmup and not b.warmup_pinned and not b.warmup_retiring
+            ]
+            if len(alive_non_pinned) <= desired_non_pinned:
+                break
+            if not self._retire_one_warmup_bot(alive_non_pinned, now=now):
+                break
+        if (
+            self.warmup_triggered
+            and not self.warmup_egg_fired
+            and self.warmup_peak_humans >= self.warmup_egg_trigger_humans
+        ):
+            self._fire_warmup_egg(now)
+
+    def _fire_warmup_egg(self, now: float) -> bool:
+        if self.warmup_egg_fired:
+            return False
+        self.warmup_egg_fired = True
+        speaker = self._find_warmup_bot("kskbl") or self._any_alive_warmup_bot()
+        if speaker is not None:
+            self._broadcast_announcement(
+                "megaphone",
+                speaker.nickname,
+                self.warmup_megaphone_text,
+            )
+        self.warmup_egg_bounty_due_at = now + 3.5
+        return True
+
+    def _maybe_fire_warmup_egg_bounty(self, now: float) -> None:
+        if self.warmup_egg_bounty_due_at is None or now < self.warmup_egg_bounty_due_at:
+            return
+        self.warmup_egg_bounty_due_at = None
+        target_bot = self._find_warmup_bot("219诗鬼", include_retiring=True)
+        if target_bot is None:
+            return
+        target_sess = self.players.get(target_bot.bot_id)
+        if target_sess is None:
+            return
+        alive_others = [
+            b
+            for b in self.bots.values()
+            if b.is_warmup and not b.warmup_retiring and b.bot_id != target_bot.bot_id
+        ]
+        if not alive_others:
+            return
+        preferred = [b for b in alive_others if b.nickname != "kskbl"]
+        pool = preferred if preferred else alive_others
+        placer = self._bot_rng.choice(pool)
+        target_sess.bounty_coins += 40
+        self._mark_leaderboard_dirty()
+        self._broadcast_announcement(
+            "bounty",
+            placer.nickname,
+            f"{placer.nickname} 给 {target_sess.nickname} 挂了 +40 金币悬赏！",
+            extra={
+                "target_id": target_sess.player_id,
+                "target_name": target_sess.nickname,
+                "bounty_coins": target_sess.bounty_coins,
+            },
+        )
 
     def _is_session_active(self, sess: PlayerSession | None) -> bool:
         if sess is None:
@@ -884,6 +1172,7 @@ class ArenaHub:
             base = {
                 "rank": idx,
                 "player_id": p.player_id,
+                "invite_code": p.invite_code,
                 "nickname": p.nickname,
                 "score": p.score,
                 "coins": p.coins,
@@ -1306,10 +1595,15 @@ class ArenaHub:
             loser_sess.bounty_coins = 0
             winner_sess.coins += claimed_bounty
 
+        retiring_bot_ids: list[str] = []
         for role, sess in (("police", p_sess), ("thief", t_sess)):
             if sess is None:
                 continue
             won = (role == winner_role)
+            sess_bot = self.bots.get(sess.player_id) if sess.is_bot else None
+            is_retiring_bot = bool(sess_bot is not None and sess_bot.warmup_retiring)
+            if is_retiring_bot:
+                retiring_bot_ids.append(sess.player_id)
             if won:
                 sess.wins += 1
                 sess.win_streak += 1
@@ -1323,7 +1617,7 @@ class ArenaHub:
                             "nickname": sess.nickname,
                             "streak": sess.win_streak,
                         }
-                if first_challenger and first_challenger != sess.player_id:
+                if first_challenger and first_challenger != sess.player_id and not is_retiring_bot:
                     sess.queued_challenger_id = first_challenger
             else:
                 sess.losses += 1
@@ -1339,6 +1633,7 @@ class ArenaHub:
                 continue
             won = (role == winner_role)
             is_forfeiter = (forfeiter_id is not None and sess.player_id == forfeiter_id)
+            is_retiring_bot = sess.player_id in retiring_bot_ids
             rank_idx, total_players = self._player_rank(sess.player_id)
             pool_name = "winner" if won else "loser_revenge"
 
@@ -1363,10 +1658,10 @@ class ArenaHub:
                 "pool": pool_name,
             }
 
-            if is_forfeiter:
+            if is_forfeiter or is_retiring_bot:
                 sess.pending_draft = None
                 sess.room_id = None
-                sess.status = "idle" if self._is_session_active(sess) else "offline"
+                sess.status = "idle" if (self._is_session_active(sess) and not is_retiring_bot) else "offline"
             else:
                 in_bottom_half = rank_idx > (total_players * 0.5)
                 draft = roll_draft(
@@ -1426,6 +1721,9 @@ class ArenaHub:
                 f"{winner_sess.nickname} 击败 {bounty_loser_name} 领走 {claimed_bounty} 金币悬赏!",
                 extra={"winner_id": winner_sess.player_id, "claimed": claimed_bounty},
             )
+
+        for bid in retiring_bot_ids:
+            self.delete_bot(bid)
 
     def _broadcast_announcement(
         self,
@@ -1694,7 +1992,7 @@ class ArenaHub:
             if sess is None:
                 continue
             sess.bot_enabled = bot.enabled
-            if not bot.enabled:
+            if not bot.enabled or bot.warmup_retiring:
                 continue
             if sess.status == "drafting" and now >= bot.next_action_at:
                 opts = sess.pending_draft or []
@@ -1824,6 +2122,8 @@ class ArenaHub:
 
         self._tick_bots_lifecycle(now)
         self._try_matchmaking(now)
+        self._update_warmup_lifecycle(now)
+        self._maybe_fire_warmup_egg_bounty(now)
         if (now - self._last_prune_at) >= PRUNE_INTERVAL_SEC:
             self._last_prune_at = now
             self._prune_offline_players(now)
@@ -1995,14 +2295,14 @@ class ArenaHub:
                     # Never allow a human connection to hijack or impersonate a bot session
                     join_guard_error = ("invalid_player_id", "该玩家编号不可使用")
                     if session is None:
-                        session = PlayerSession(player_id=conn_player_id)
+                        session = PlayerSession(player_id=conn_player_id, invite_code=self._allocate_invite_code())
                         self.players[conn_player_id] = session
                 else:
                     provided = str(msg.get("session_token", "")).strip()
                     if not provided or not secrets.compare_digest(provided, existing.session_token):
                         join_guard_error = ("session_token_mismatch", "会话凭证不匹配，已分配新连接")
                         if session is None:
-                            session = PlayerSession(player_id=conn_player_id)
+                            session = PlayerSession(player_id=conn_player_id, invite_code=self._allocate_invite_code())
                             self.players[conn_player_id] = session
                     else:
                         # Rebind socket to persistent player_id (mid-match reconnect recovery)
@@ -2030,15 +2330,45 @@ class ArenaHub:
                 self.players[requested_pid] = session
                 conn_player_id = requested_pid
             elif session is None:
-                session = PlayerSession(player_id=requested_pid)
+                session = PlayerSession(player_id=requested_pid, invite_code=self._allocate_invite_code())
                 self.players[requested_pid] = session
                 conn_player_id = requested_pid
 
+            if not session.invite_code:
+                session.invite_code = self._allocate_invite_code()
+
             nickname_blocked = False
+            nickname_adjusted = False
             if clean_nick:
                 allowed_nick, _nick_cat = self.moderator.check_text(clean_nick, scope="nickname")
                 if allowed_nick:
-                    session.nickname = clean_nick
+                    if session.nickname == clean_nick:
+                        nickname_adjusted = False
+                    else:
+                        human_nicks = {
+                            other.nickname
+                            for other in self.players.values()
+                            if not other.is_bot and other.player_id != session.player_id and other.nickname
+                        }
+                        candidate = clean_nick
+                        if candidate in human_nicks:
+                            suffix_num = 2
+                            while True:
+                                suffix = f"#{suffix_num}"
+                                cand = f"{clean_nick[:16 - len(suffix)]}{suffix}"
+                                if cand not in human_nicks:
+                                    candidate = cand
+                                    nickname_adjusted = True
+                                    break
+                                suffix_num += 1
+                        colliding_bots = [
+                            other.player_id
+                            for other in list(self.players.values())
+                            if other.is_bot and other.player_id != session.player_id and other.nickname == candidate
+                        ]
+                        for bid in colliding_bots:
+                            self._evict_bot_for_name_collision(bid, now=now)
+                        session.nickname = candidate
                 else:
                     nickname_blocked = True
                     if not session.nickname:
@@ -2055,6 +2385,11 @@ class ArenaHub:
                 session.status = "playing"
             elif session.status not in ("matching", "spectating", "drafting"):
                 session.status = "idle"
+            if not session.is_bot and session.nickname:
+                if self.warmup_armed and not self.warmup_triggered:
+                    self._trigger_warmup(now)
+                elif self.warmup_triggered:
+                    self._update_warmup_lifecycle(now)
             self._mark_leaderboard_dirty()
 
             rank_idx, _ = self._player_rank(session.player_id)
@@ -2064,8 +2399,10 @@ class ArenaHub:
                     {
                         "type": "joined",
                         "player_id": session.player_id,
+                        "invite_code": session.invite_code,
                         "session_token": session.session_token,
                         "nickname": session.nickname,
+                        "nickname_adjusted": nickname_adjusted,
                         "role_pref": session.role_pref,
                         "score": session.score,
                         "coins": session.coins,
@@ -2301,19 +2638,77 @@ class ArenaHub:
             return conn_player_id
 
         if mtype == "challenge":
-            target_id = str(msg.get("target_id", "")).strip()
-            if not session.nickname or session.status == "playing" or target_id == session.player_id:
+            raw_code = msg.get("target_code", "")
+            target_code = ("" if raw_code is None else str(raw_code)).strip().lstrip("#").strip()
+            target_id = ("" if msg.get("target_id", "") is None else str(msg.get("target_id", ""))).strip()
+            if not session.nickname or session.status == "playing":
                 self._enqueue(
                     session,
                     _json_dumps({"type": "challenge_error", "message": "请先输入昵称后再约战"}),
                     droppable=False,
                 )
                 return conn_player_id
-            target = self.players.get(target_id)
+            target: PlayerSession | None = None
+            if target_code:
+                for p in self.players.values():
+                    if p.invite_code == target_code:
+                        if self._is_session_active(p):
+                            target = p
+                            break
+                        if target is None:
+                            target = p
+            else:
+                if target_id == session.player_id:
+                    self._enqueue(
+                        session,
+                        _json_dumps(
+                            {
+                                "type": "error",
+                                "code": "cannot_challenge_self",
+                                "message": "不能向自己发起约战",
+                            }
+                        ),
+                        droppable=False,
+                    )
+                    return conn_player_id
+                target = self.players.get(target_id)
             if target is None or not self._is_session_active(target):
                 self._enqueue(
                     session,
-                    _json_dumps({"type": "challenge_error", "message": "对方当前离线"}),
+                    _json_dumps(
+                        {
+                            "type": "error",
+                            "code": "target_not_found",
+                            "message": "未找到该编号玩家或对方已离线",
+                        }
+                    ),
+                    droppable=False,
+                )
+                return conn_player_id
+            if target.player_id == session.player_id:
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "error",
+                            "code": "cannot_challenge_self",
+                            "message": "不能向自己发起约战",
+                        }
+                    ),
+                    droppable=False,
+                )
+                return conn_player_id
+            target_bot = self.bots.get(target.player_id) if target.is_bot else None
+            if target.status not in ("idle", "matching") or (target_bot is not None and target_bot.warmup_retiring):
+                self._enqueue(
+                    session,
+                    _json_dumps(
+                        {
+                            "type": "error",
+                            "code": "target_busy",
+                            "message": "对方正在对局中，可从榜单观战排队",
+                        }
+                    ),
                     droppable=False,
                 )
                 return conn_player_id
@@ -2372,7 +2767,13 @@ class ArenaHub:
                 return conn_player_id
             self._enqueue(
                 session,
-                _json_dumps({"type": "challenge_error", "message": "对方正在对局或抽卡中，可点击观战踢馆"}),
+                _json_dumps(
+                    {
+                        "type": "error",
+                        "code": "target_busy",
+                        "message": "对方正在对局中，可从榜单观战排队",
+                    }
+                ),
                 droppable=False,
             )
             return conn_player_id
@@ -3013,7 +3414,12 @@ class ArenaHub:
             return
         await ws.accept()
         conn_id = "conn_" + uuid.uuid4().hex[:10]
-        session = PlayerSession(player_id=conn_id, ws=ws, last_seen_at=time.monotonic())
+        session = PlayerSession(
+            player_id=conn_id,
+            invite_code=self._allocate_invite_code(),
+            ws=ws,
+            last_seen_at=time.monotonic(),
+        )
         self.players[conn_id] = session
         self._start_writer(session)
         self.peak_online = max(self.peak_online, self._online_count())
@@ -3128,6 +3534,7 @@ class ArenaHub:
         sess = self.players.get(bot.bot_id)
         return {
             "bot_id": bot.bot_id,
+            "invite_code": sess.invite_code if sess else "",
             "nickname": bot.nickname,
             "role_pref": bot.role_pref,
             "skill_cps": round(bot.skill_cps, 2),
@@ -3135,6 +3542,9 @@ class ArenaHub:
             "persona": bot.persona,
             "auto_queue": bot.auto_queue,
             "enabled": bot.enabled,
+            "is_warmup": bot.is_warmup,
+            "warmup_pinned": bot.warmup_pinned,
+            "warmup_retiring": bot.warmup_retiring,
             "status": sess.status if (sess and bot.enabled) else "offline",
             "score": sess.score if sess else 100,
             "coins": sess.coins if sess else 40,
@@ -3196,6 +3606,7 @@ class ArenaHub:
             sess = PlayerSession(
                 player_id=bot_id,
                 nickname=bot_name,
+                invite_code=self._allocate_invite_code(),
                 role_pref=clean_role,
                 status="idle",
                 is_bot=True,
@@ -3298,6 +3709,128 @@ class ArenaHub:
                 "muted": self.megaphone_muted,
                 "cooldown_sec": self.megaphone_cooldown_sec,
             },
+            "warmup": self.get_warmup_state(),
+        }
+
+    def get_warmup_state(self) -> dict[str, Any]:
+        warmup_bots = [b for b in self.bots.values() if b.is_warmup]
+        alive_bots = [b for b in warmup_bots if not b.warmup_retiring]
+        alive_non_pinned = [b for b in alive_bots if not b.warmup_pinned]
+        alive_pinned = [b for b in alive_bots if b.warmup_pinned]
+        retiring_count = sum(1 for b in warmup_bots if b.warmup_retiring)
+        return {
+            "armed": self.warmup_armed,
+            "triggered": self.warmup_triggered,
+            "retire_step": self.warmup_retire_step,
+            "peak_humans": self.warmup_peak_humans,
+            "egg_trigger_humans": self.warmup_egg_trigger_humans,
+            "egg_fired": self.warmup_egg_fired,
+            "megaphone_text": self.warmup_megaphone_text,
+            "alive_total": len(alive_bots),
+            "alive_non_pinned": len(alive_non_pinned),
+            "alive_pinned": len(alive_pinned),
+            "retiring_count": retiring_count,
+            "roster": [dict(entry) for entry in DEFAULT_WARMUP_ROSTER],
+        }
+
+    def update_warmup_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(updates, dict):
+            raise ValueError("Warmup payload must be a dict")
+        if "armed" in updates:
+            val = updates["armed"]
+            if not isinstance(val, bool):
+                raise ValueError("armed must be a boolean")
+            new_armed = val
+        else:
+            new_armed = self.warmup_armed
+
+        new_retire_step = self.warmup_retire_step
+        if "retire_step" in updates:
+            val = updates["retire_step"]
+            if not isinstance(val, int) or isinstance(val, bool) or not (1 <= val <= 20):
+                raise ValueError("retire_step must be an integer between 1 and 20")
+            new_retire_step = val
+
+        new_egg_trigger = self.warmup_egg_trigger_humans
+        if "egg_trigger_humans" in updates:
+            val = updates["egg_trigger_humans"]
+            if not isinstance(val, int) or isinstance(val, bool) or not (2 <= val <= 100):
+                raise ValueError("egg_trigger_humans must be an integer between 2 and 100")
+            new_egg_trigger = val
+
+        new_mega_text = self.warmup_megaphone_text
+        if "megaphone_text" in updates:
+            val = updates["megaphone_text"]
+            if not isinstance(val, str):
+                raise ValueError("megaphone_text must be a string")
+            if len(val.strip()) > 36:
+                raise ValueError("megaphone_text must be 1..36 characters")
+            clean = sanitize_text(val, 36)
+            if not clean:
+                raise ValueError("megaphone_text cannot be empty")
+            new_mega_text = clean
+
+        self.warmup_armed = new_armed
+        self.warmup_retire_step = new_retire_step
+        self.warmup_egg_trigger_humans = new_egg_trigger
+        self.warmup_megaphone_text = new_mega_text
+        return self.get_warmup_state()
+
+    def trigger_warmup_now(self) -> dict[str, Any]:
+        spawned = self._trigger_warmup(time.monotonic())
+        return {"ok": True, "spawned": spawned, "warmup": self.get_warmup_state()}
+
+    def clear_warmup(self) -> dict[str, Any]:
+        now = time.monotonic()
+        warmup_ids = [bid for bid, bot in self.bots.items() if bot.is_warmup]
+        removed = 0
+        for bid in warmup_ids:
+            sess = self.players.get(bid)
+            if sess is not None and sess.room_id and sess.room_id in self.rooms:
+                room = self.rooms[sess.room_id]
+                if self._is_bot_vs_bot_room(room):
+                    self._teardown_bot_vs_bot_room(room, skip_bot_id=bid, now=now)
+            if self.delete_bot(bid):
+                removed += 1
+        self.warmup_armed = False
+        self.warmup_triggered = False
+        self.warmup_peak_humans = 0
+        self.warmup_egg_fired = False
+        self.warmup_egg_bounty_due_at = None
+        return {"ok": True, "removed": removed, "warmup": self.get_warmup_state()}
+
+    def _broadcast_lobby_snapshot_now(self) -> None:
+        self._mark_leaderboard_dirty()
+        lobby_frame = self._build_lobby_snapshot_frame()
+        for sess in list(self.players.values()):
+            if sess.ws is not None and sess.status in ("idle", "matching"):
+                self._enqueue(sess, lobby_frame, droppable=True)
+
+    def preview_warmup_all_events(self) -> dict[str, Any]:
+        now = time.monotonic()
+        self.warmup_armed = True
+        spawned = self._trigger_warmup(now)
+        self.warmup_egg_fired = False
+        self.warmup_egg_bounty_due_at = None
+        self._fire_warmup_egg(now)
+        self._broadcast_lobby_snapshot_now()
+        return {"ok": True, "spawned": spawned, "warmup": self.get_warmup_state()}
+
+    def reset_warmup_all(self) -> dict[str, Any]:
+        cleared = self.clear_warmup()
+        self.reset_arena_leaderboard(keep_bots=True)
+        revoked = self.clear_announcements()
+        self.warmup_armed = True
+        self.warmup_triggered = False
+        self.warmup_peak_humans = 0
+        self.warmup_egg_fired = False
+        self.warmup_egg_bounty_due_at = None
+        self._broadcast_lobby_snapshot_now()
+        return {
+            "ok": True,
+            "removed": cleared["removed"],
+            "revoked_announcements": revoked,
+            "warmup": self.get_warmup_state(),
         }
 
     def list_announcements(self) -> dict[str, Any]:
@@ -3483,6 +4016,7 @@ class ArenaHub:
         return {
             "rank": rank_idx,
             "player_id": sess.player_id,
+            "invite_code": sess.invite_code,
             "nickname": sess.nickname,
             "score": sess.score,
             "coins": sess.coins,
@@ -3536,6 +4070,10 @@ class ArenaHub:
             "most_chaos_hits": None,
             "bounty_streak": None,
         }
+        self.warmup_triggered = False
+        self.warmup_peak_humans = 0
+        self.warmup_egg_fired = False
+        self.warmup_egg_bounty_due_at = None
         removed = 0
         if not keep_bots:
             removed += self.clear_bots()

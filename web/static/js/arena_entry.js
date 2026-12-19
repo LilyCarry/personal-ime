@@ -104,6 +104,7 @@ function defaultProfile() {
   return {
     playerId: makePlayerId(),
     sessionToken: '',
+    inviteCode: '',
     nickname: '',
     rolePref: 'auto',
     wins: 0,
@@ -344,6 +345,10 @@ function resolveEndpoints(epCfg) {
   const nickInputWrap = document.getElementById('nick-input-wrap');
   const nickError = document.getElementById('nick-error');
   const myRankBadge = document.getElementById('my-rank-badge');
+  const btnCopyInviteCode = document.getElementById('btn-copy-invite-code');
+  const myInviteCodeEl = document.getElementById('my-invite-code');
+  const inviteCodeInput = document.getElementById('invite-code-input');
+  const btnChallengeCode = document.getElementById('btn-challenge-code');
   const roleButtons = Array.from(document.querySelectorAll('.role-btn'));
   const btnQuickPlay = document.getElementById('btn-quick-play');
   const btnOpenGuide = document.getElementById('btn-open-guide');
@@ -943,6 +948,82 @@ function resolveEndpoints(epCfg) {
     });
   }
 
+  function updateInviteCodeDisplay() {
+    if (!myInviteCodeEl) return;
+    const code = String(profile.inviteCode || '').trim();
+    myInviteCodeEl.textContent = code || '----';
+  }
+
+  function copyTextWithFallback(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text));
+    }
+    return fallbackCopyText(text);
+  }
+
+  function fallbackCopyText(text) {
+    return new Promise((resolve) => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // Ignore copy fallback errors
+      }
+      resolve();
+    });
+  }
+
+  if (btnCopyInviteCode) {
+    btnCopyInviteCode.addEventListener('click', () => {
+      const code = String(profile.inviteCode || '').trim();
+      if (!/^\d{4,5}$/.test(code)) {
+        showToast('编号同步中，请稍候');
+        return;
+      }
+      copyTextWithFallback(code).then(() => {
+        showToast(`已复制我的编号 ${code}`);
+      });
+    });
+  }
+
+  function submitInviteCodeChallenge() {
+    if (!ensureNickname()) return;
+    if (!inviteCodeInput) return;
+    const code = String(inviteCodeInput.value || '').replace(/[\s#]+/g, '');
+    if (!/^\d{4,5}$/.test(code)) {
+      showToast('请输入 4-5 位数字编号');
+      inviteCodeInput.focus();
+      return;
+    }
+    if (!wsState.connected) {
+      connectWs();
+      showToast('正在连接服务器，请稍候重试');
+      return;
+    }
+    sendWs({ type: 'challenge', target_code: code });
+    inviteCodeInput.value = '';
+    showToast(`已向编号 #${code} 发送约战邀请`);
+  }
+
+  if (btnChallengeCode) {
+    btnChallengeCode.addEventListener('click', submitInviteCodeChallenge);
+  }
+  if (inviteCodeInput) {
+    inviteCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitInviteCodeChallenge();
+      }
+    });
+  }
+
   function updateRankBadge() {
     if (profile.winStreak > 0) {
       myRankBadge.textContent = `${profile.winStreak}连胜`;
@@ -1047,7 +1128,7 @@ function resolveEndpoints(epCfg) {
   function renderLeaderboard(force = false) {
     const entries = wsState.leaderboard || [];
     const sig = entries
-      .map((p) => `${p.player_id}:${p.rank}:${p.score}:${p.bounty_coins || 0}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
+      .map((p) => `${p.player_id}:${p.invite_code || ''}:${p.rank}:${p.score}:${p.bounty_coins || 0}:${p.win_streak}:${p.status}:${p.room_id || ''}:${p.is_bot ? 1 : 0}`)
       .join('|');
     if (!force && sig === lastBoardSignature) return;
     lastBoardSignature = sig;
@@ -1066,6 +1147,9 @@ function resolveEndpoints(epCfg) {
       const isSelf = p.player_id === profile.playerId;
       const isPlaying = p.status === 'playing' || p.status === 'drafting';
       const isOffline = p.status === 'offline';
+      const codeTag = p.invite_code
+        ? `<span class="player-code-tag">#${escapeHtml(p.invite_code)}</span>`
+        : '';
       const aiBadge = p.is_bot ? '<span class="ai-bot-tag">AI</span>' : '';
       const selfBadge = isSelf ? '<span class="ai-bot-tag">我</span>' : '';
       const bountyBadge = Number(p.bounty_coins || 0) > 0
@@ -1091,7 +1175,7 @@ function resolveEndpoints(epCfg) {
         <div class="board-row-left">
           <span class="rank-num${rankCls}">#${p.rank}</span>
           <div class="player-meta">
-            <span class="player-name">${escapeHtml(p.nickname)}${aiBadge}${selfBadge}${bountyBadge} · ${subParts.join(' · ')}</span>
+            <span class="player-name">${escapeHtml(p.nickname)}${codeTag}${aiBadge}${selfBadge}${bountyBadge} · ${subParts.join(' · ')}</span>
           </div>
         </div>
         <span class="status-action-btn ${actionCls}">${actionLabel}</span>
@@ -2942,7 +3026,7 @@ function resolveEndpoints(epCfg) {
 
     const others = (wsState.leaderboard || []).filter((p) => p.player_id !== profile.playerId && p.nickname);
     const bountySig = others
-      .map((p) => `${p.player_id}:${p.rank}:${p.nickname}:${p.bounty_coins || 0}`)
+      .map((p) => `${p.player_id}:${p.rank}:${p.score ?? 0}:${p.nickname}:${p.bounty_coins || 0}`)
       .join('|');
     if (bountySig !== lastBountySig && document.activeElement !== shopBountySelect) {
       lastBountySig = bountySig;
@@ -2958,7 +3042,7 @@ function resolveEndpoints(epCfg) {
           const opt = document.createElement('option');
           opt.value = p.player_id;
           const bText = Number(p.bounty_coins || 0) > 0 ? ` · 赏金${p.bounty_coins}` : '';
-          opt.textContent = `#${p.rank} ${p.nickname}${bText}`;
+          opt.textContent = `${p.nickname} (#${p.rank} · ${p.score ?? 0}分)${bText}`;
           shopBountySelect.appendChild(opt);
         });
         if (prevVal && others.some((o) => o.player_id === prevVal)) {
@@ -3073,6 +3157,16 @@ function resolveEndpoints(epCfg) {
       case 'joined':
         if (typeof msg.session_token === 'string' && msg.session_token) {
           profile.sessionToken = msg.session_token;
+        }
+        if (msg.invite_code !== undefined && msg.invite_code !== null && String(msg.invite_code).trim()) {
+          profile.inviteCode = String(msg.invite_code).trim();
+          updateInviteCodeDisplay();
+        }
+        if (msg.nickname_adjusted === true && typeof msg.nickname === 'string' && msg.nickname) {
+          profile.nickname = msg.nickname;
+          if (nicknameInput) nicknameInput.value = msg.nickname;
+          saveProfile(profile);
+          showToast(`昵称已被使用，已自动设为 ${msg.nickname}`);
         }
         if (typeof msg.starter_draft_claimed === 'boolean') {
           serverStarterClaimed = msg.starter_draft_claimed;
@@ -3592,6 +3686,15 @@ function resolveEndpoints(epCfg) {
             showToast('连击充能不足，继续连击即可释放');
           }
         }
+        if (msg.code === 'target_not_found' && !msg.message) {
+          showToast('未找到该编号对应的在线玩家');
+        }
+        if (msg.code === 'target_busy' && !msg.message) {
+          showToast('对方当前正在对战或忙碌中');
+        }
+        if (msg.code === 'cannot_challenge_self' && !msg.message) {
+          showToast('不能向自己的编号发起约战');
+        }
         if (msg.code === 'starter_already_claimed') {
           serverStarterClaimed = true;
           if (awaitingStarterDraft) {
@@ -3612,6 +3715,7 @@ function resolveEndpoints(epCfg) {
   // 初始化 & 全局动画循环
   // ------------------------------------------------------------------
   syncRoleButtons();
+  updateInviteCodeDisplay();
   updateRankBadge();
   updateSkipButtonLabel();
   renderLobbyDeck();

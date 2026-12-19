@@ -8,7 +8,7 @@
   />
   <meta name="theme-color" content="#F6F1E7" />
   <title>厚德大道 Arena | Personal-IME 警匪打字追逐</title>
-  <link rel="stylesheet" href="/static/css/arena.css?v=12" />
+  <link rel="stylesheet" href="/static/css/arena.css?v=13" />
 </head>
 <body>
   <div class="arena-root" id="arena-root">
@@ -51,6 +51,24 @@
               <span class="rank-badge" id="my-rank-badge">未上榜</span>
             </div>
             <p class="nick-error is-hidden" id="nick-error" role="alert"></p>
+          </div>
+
+          <div class="invite-bar" aria-label="编号约战">
+            <button type="button" class="invite-copy-btn" id="btn-copy-invite-code" title="点击复制我的编号">
+              我的编号 #<span id="my-invite-code">----</span>
+            </button>
+            <div class="invite-challenge-group">
+              <input
+                id="invite-code-input"
+                type="text"
+                inputmode="numeric"
+                maxlength="5"
+                placeholder="输入编号约战"
+                autocomplete="off"
+                enterkeyhint="go"
+              />
+              <button type="button" class="invite-challenge-btn" id="btn-challenge-code">编号约战</button>
+            </div>
           </div>
 
           <div class="role-row" role="radiogroup" aria-label="阵营偏好">
@@ -348,6 +366,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/arena_entry.js?v=22"></script>
+  <script type="module" src="/static/js/arena_entry.js?v=23"></script>
 </body>
 </html>

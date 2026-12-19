@@ -353,6 +353,30 @@ def create_app(
         removed = arena_hub.clear_bots()
         return {"ok": True, "removed": removed}
 
+    @app.put("/api/arena/admin/warmup", dependencies=[Depends(_verify_admin_token)])
+    async def admin_update_warmup(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            state = arena_hub.update_warmup_settings(payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, "warmup": state}
+
+    @app.post("/api/arena/admin/warmup/trigger", dependencies=[Depends(_verify_admin_token)])
+    async def admin_trigger_warmup() -> dict[str, Any]:
+        return arena_hub.trigger_warmup_now()
+
+    @app.post("/api/arena/admin/warmup/clear", dependencies=[Depends(_verify_admin_token)])
+    async def admin_clear_warmup() -> dict[str, Any]:
+        return arena_hub.clear_warmup()
+
+    @app.post("/api/arena/admin/warmup/preview-all", dependencies=[Depends(_verify_admin_token)])
+    async def admin_preview_warmup_all() -> dict[str, Any]:
+        return arena_hub.preview_warmup_all_events()
+
+    @app.post("/api/arena/admin/warmup/reset-all", dependencies=[Depends(_verify_admin_token)])
+    async def admin_reset_warmup_all() -> dict[str, Any]:
+        return arena_hub.reset_warmup_all()
+
     @app.patch("/api/arena/admin/players/{player_id}", dependencies=[Depends(_verify_admin_token)])
     async def admin_update_player(player_id: str, payload: AdminPlayerUpdateRequest) -> dict[str, Any]:
         updated = arena_hub.update_player(player_id, payload.model_dump(exclude_unset=True))

@@ -186,6 +186,24 @@
   // State & DOM
   // ---------------------------------------------------------------------------
   const POLL_TIMEOUT_MS = 6000;
+  const S1_KEYSTROKES = [
+    { text: "z", delay: 110, cands: ["在", "这", "中", "字", "自"] },
+    { text: "zi", delay: 155, cands: ["字", "自", "子", "资", "紫"] },
+    { text: "zi j", delay: 180, cands: ["自己", "资金", "直接", "自觉", "字节"] },
+    { text: "zi j s", delay: 165, cands: ["自己说", "自己算", "自己送", "自己去", "字节数"] },
+    { text: "zi j sh", delay: 140, cands: ["自己说", "自己上", "自己手", "自己生", "自己书"] },
+    { text: "zi j shu", delay: 150, cands: ["自己输", "自己书", "自己数", "自己属", "自己熟"] },
+    { text: "zi j shu r", delay: 170, cands: ["自己输入", "自己书人", "自己收入", "自己熟人", "自己属人"] },
+    { text: "zi j shu ru", delay: 145, cands: ["自己输入", "自己输如", "自己书入", "自己熟入", "自己数入"] },
+    { text: "zi j shu ru f", delay: 165, cands: ["自己输入法", "自己输如法", "自己书入法", "自己输入发", "自己收入法"] },
+  ];
+  const S1_RERANK_FRAME = {
+    text: "zi j shu ru f",
+    reranked: true,
+    cands: ["字己输入法", "自己输入法", "自己输如法", "字己输如法", "字节输入法"],
+  };
+  const S1_COMMIT_TEXT = "字己输入法";
+
   const state = {
     currentMod: 0,
     sidebarVisible: false,
@@ -200,12 +218,23 @@
     resizeRafId: 0,
     resetFocusTimer: null,
     slide06Hydrated: false,
+    s1Phase: "idle",
+    s1Timers: [],
+    hudHideTimer: null,
+    hudHovering: false,
   };
 
   const dom = {
     shell: document.getElementById("stage-shell"),
     main: document.getElementById("stage-main"),
     stage: document.getElementById("deck-stage"),
+    floatingHud: document.querySelector(".floating-hud"),
+    mod1: document.getElementById("mod-1"),
+    s1TypedText: document.getElementById("s1-typed-text"),
+    s1Caret: document.getElementById("s1-caret"),
+    s1ImePopup: document.getElementById("s1-ime-popup"),
+    s1CandList: document.getElementById("s1-cand-list"),
+    s1Subline: document.getElementById("s1-subline"),
     modules: Array.from(document.querySelectorAll(".module")),
     hudChapter: document.getElementById("hud-chapter-name"),
     hudLoopTag: document.getElementById("hud-loop-tag"),
@@ -221,8 +250,6 @@
     toggleSidebarBtn: document.getElementById("toggle-sidebar-btn"),
     fullscreenBtn: document.getElementById("fullscreen-btn"),
     sidebar: document.getElementById("stage-right"),
-    openingQrBox: document.getElementById("opening-qr-box"),
-    openingUrlPuny: document.getElementById("opening-url-puny"),
     qrContainer: document.getElementById("qr-container"),
     playUrlText: document.getElementById("play-url-text"),
     copyUrlBtn: document.getElementById("copy-url-btn"),
@@ -310,6 +337,183 @@
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Slide 01 Minimal Cursor + Pinyin Rerank Animation
+  // ---------------------------------------------------------------------------
+  function clearS1Timers() {
+    while (state.s1Timers.length > 0) {
+      clearTimeout(state.s1Timers.pop());
+    }
+  }
+
+  function scheduleS1(fn, ms) {
+    const id = setTimeout(() => {
+      const i = state.s1Timers.indexOf(id);
+      if (i !== -1) state.s1Timers.splice(i, 1);
+      fn();
+    }, ms);
+    state.s1Timers.push(id);
+  }
+
+  function clearHudHideTimer() {
+    if (state.hudHideTimer !== null) {
+      clearTimeout(state.hudHideTimer);
+      state.hudHideTimer = null;
+    }
+  }
+
+  function setHudRevealed(revealed) {
+    if (!dom.shell) return;
+    dom.shell.classList.toggle("is-hud-revealed", Boolean(revealed));
+  }
+
+  function scheduleHudHide() {
+    if (state.hudHideTimer !== null || state.hudHovering) return;
+    state.hudHideTimer = setTimeout(() => {
+      state.hudHideTimer = null;
+      if (state.currentMod === 0 && !state.hudHovering) {
+        setHudRevealed(false);
+      }
+    }, 1200);
+  }
+
+  function renderS1Candidates(cands, reranked) {
+    if (!dom.s1CandList || !dom.s1ImePopup) return;
+    const isReranked = Boolean(reranked);
+    dom.s1ImePopup.classList.toggle("is-reranked", isReranked);
+    dom.s1CandList.innerHTML = cands
+      .map((word, idx) => {
+        const classes = ["s1-cand-item"];
+        if (idx === 0) classes.push("is-primary");
+        if (idx === 0 && isReranked) classes.push("is-rerank-hit");
+        const tag = idx === 0 && isReranked ? `<span class="s1-rerank-tag">个人重排</span>` : "";
+        return `<li class="${classes.join(" ")}"><span class="s1-cand-idx">${idx + 1}</span><span class="s1-cand-word">${escapeHtml(word)}</span>${tag}</li>`;
+      })
+      .join("");
+  }
+
+  function resetSlide01() {
+    clearS1Timers();
+    state.s1Phase = "idle";
+    if (dom.s1TypedText) {
+      dom.s1TypedText.textContent = "";
+      dom.s1TypedText.classList.remove("is-committed");
+    }
+    if (dom.s1Caret) {
+      dom.s1Caret.classList.remove("is-typing", "is-committed");
+    }
+    if (dom.s1ImePopup) {
+      dom.s1ImePopup.classList.remove("is-visible", "is-reranked");
+      dom.s1ImePopup.setAttribute("aria-hidden", "true");
+    }
+    if (dom.s1CandList) {
+      dom.s1CandList.innerHTML = "";
+    }
+    if (dom.s1Subline) {
+      dom.s1Subline.classList.remove("is-visible");
+    }
+  }
+
+  function commitSlide01(immediate) {
+    if (dom.s1ImePopup) {
+      dom.s1ImePopup.classList.remove("is-visible", "is-reranked");
+      dom.s1ImePopup.setAttribute("aria-hidden", "true");
+    }
+    if (dom.s1TypedText) {
+      dom.s1TypedText.textContent = S1_COMMIT_TEXT;
+      dom.s1TypedText.classList.add("is-committed");
+    }
+    if (dom.s1Caret) {
+      dom.s1Caret.classList.remove("is-typing");
+      dom.s1Caret.classList.add("is-committed");
+    }
+    state.s1Phase = "done";
+    if (immediate) {
+      if (dom.s1Subline) dom.s1Subline.classList.add("is-visible");
+    } else {
+      scheduleS1(() => {
+        if (state.currentMod === 0 && state.s1Phase === "done" && dom.s1Subline) {
+          dom.s1Subline.classList.add("is-visible");
+        }
+      }, 220);
+    }
+  }
+
+  function finishSlide01Immediate() {
+    clearS1Timers();
+    commitSlide01(true);
+  }
+
+  function playSlide01Sequence() {
+    clearS1Timers();
+    state.s1Phase = "typing";
+    if (dom.s1TypedText) {
+      dom.s1TypedText.classList.remove("is-committed");
+      dom.s1TypedText.textContent = "";
+    }
+    if (dom.s1Caret) {
+      dom.s1Caret.classList.remove("is-committed");
+      dom.s1Caret.classList.add("is-typing");
+    }
+    if (dom.s1Subline) {
+      dom.s1Subline.classList.remove("is-visible");
+    }
+    if (dom.s1ImePopup) {
+      dom.s1ImePopup.classList.remove("is-reranked");
+      dom.s1ImePopup.setAttribute("aria-hidden", "false");
+    }
+
+    let elapsed = 0;
+    S1_KEYSTROKES.forEach((frame, idx) => {
+      elapsed += frame.delay;
+      scheduleS1(() => {
+        if (state.currentMod !== 0 || state.s1Phase !== "typing") return;
+        if (dom.s1TypedText) dom.s1TypedText.textContent = frame.text;
+        renderS1Candidates(frame.cands, false);
+        if (idx === 0 && dom.s1ImePopup) {
+          dom.s1ImePopup.classList.add("is-visible");
+        }
+      }, elapsed);
+    });
+
+    elapsed += 500;
+    scheduleS1(() => {
+      if (state.currentMod !== 0 || state.s1Phase !== "typing") return;
+      if (dom.s1TypedText) dom.s1TypedText.textContent = S1_RERANK_FRAME.text;
+      renderS1Candidates(S1_RERANK_FRAME.cands, true);
+    }, elapsed);
+
+    elapsed += 720;
+    scheduleS1(() => {
+      if (state.currentMod !== 0 || state.s1Phase !== "typing") return;
+      commitSlide01(false);
+    }, elapsed);
+  }
+
+  function advanceSlide01Action() {
+    if (state.s1Phase === "idle") {
+      playSlide01Sequence();
+    } else if (state.s1Phase === "typing") {
+      finishSlide01Immediate();
+    } else {
+      navigateToModule(1, { direction: "forward" });
+    }
+  }
+
+  function syncSlide01CoverState(idx) {
+    const isCover = idx === 0;
+    if (dom.shell) dom.shell.classList.toggle("is-slide-1", isCover);
+    if (document.body) document.body.classList.toggle("is-slide-1", isCover);
+    clearHudHideTimer();
+    if (!isCover) {
+      state.hudHovering = false;
+      setHudRevealed(false);
+      clearS1Timers();
+    } else {
+      resetSlide01();
+    }
+  }
+
   function navigateToModule(targetIdx, { direction = "auto", recordJump = false, returnNote = "" } = {}) {
     const idx = Math.max(0, Math.min(dom.modules.length - 1, targetIdx));
     if (idx === state.currentMod) return;
@@ -345,6 +549,8 @@
     if (idx === 4 || idx === 5) {
       hydrateSlide06Images();
     }
+
+    syncSlide01CoverState(idx);
 
     dom.prevBtn.disabled = idx === 0;
     dom.nextBtn.disabled = idx === dom.modules.length - 1;
@@ -507,12 +713,6 @@
     const playUrl = resolveQrTargetUrl();
     const svgMarkup = QR_ALGO.toSvg(playUrl);
 
-    if (dom.openingQrBox) {
-      dom.openingQrBox.innerHTML = svgMarkup;
-    }
-    if (dom.openingUrlPuny && playUrl !== DEFAULT_QR_URL) {
-      dom.openingUrlPuny.textContent = playUrl;
-    }
     if (dom.qrContainer) {
       dom.qrContainer.innerHTML = svgMarkup;
     }
@@ -784,6 +984,35 @@
       });
     });
 
+    if (dom.mod1) {
+      dom.mod1.addEventListener("click", () => {
+        if (!dom.resetModal.hidden || !dom.mapOverlay.hidden) return;
+        if (state.currentMod === 0) advanceSlide01Action();
+      });
+    }
+
+    document.addEventListener("mousemove", (e) => {
+      if (state.currentMod !== 0) return;
+      if (e.clientY < 64 || state.hudHovering) {
+        clearHudHideTimer();
+        setHudRevealed(true);
+      } else if (dom.shell && dom.shell.classList.contains("is-hud-revealed")) {
+        scheduleHudHide();
+      }
+    });
+
+    if (dom.floatingHud) {
+      dom.floatingHud.addEventListener("mouseenter", () => {
+        state.hudHovering = true;
+        clearHudHideTimer();
+        if (state.currentMod === 0) setHudRevealed(true);
+      });
+      dom.floatingHud.addEventListener("mouseleave", () => {
+        state.hudHovering = false;
+        if (state.currentMod === 0) scheduleHudHide();
+      });
+    }
+
     document.addEventListener("keydown", (e) => {
       if (!dom.resetModal.hidden) {
         if (e.key === "Escape") dom.resetModal.hidden = true;
@@ -815,7 +1044,11 @@
         navigateToModule(state.currentMod - 1, { direction: "back" });
       } else if (e.key === " ") {
         e.preventDefault();
-        if (!revealNextInCurrent()) navigateToModule(state.currentMod + 1, { direction: "forward" });
+        if (state.currentMod === 0) {
+          advanceSlide01Action();
+        } else if (!revealNextInCurrent()) {
+          navigateToModule(state.currentMod + 1, { direction: "forward" });
+        }
       } else if (e.key === "b" || e.key === "B") {
         setSidebarVisible(!state.sidebarVisible, true);
       } else if (e.key === "f" || e.key === "F") {
@@ -835,6 +1068,7 @@
   if (state.currentMod === 4 || state.currentMod === 5) {
     hydrateSlide06Images();
   }
+  syncSlide01CoverState(state.currentMod);
   updateRevealButtonLabel();
   rescaleDeckStage();
   loadEndpointsConfig().then(() => {

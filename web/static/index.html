@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Personal-IME | 开源个人化中文输入法 · 路演控制台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141820'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='15' font-weight='800' fill='%23C8432A'%3EPI%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/css/stage.css?v=5" />
+  <link rel="stylesheet" href="/static/css/stage.css?v=6" />
 </head>
-<body>
-  <div id="stage-shell" class="stage-shell is-sidebar-hidden">
+<body class="is-slide-1">
+  <div id="stage-shell" class="stage-shell is-sidebar-hidden is-slide-1">
     <main id="stage-main" class="stage-main">
       <!-- Continuous blueprint ambient background -->
       <div class="bp-grid-bg" aria-hidden="true"></div>
@@ -23,8 +23,8 @@
             <span>章节目录</span>
           </button>
           <span class="hud-sep">/</span>
-          <span id="hud-chapter-name" class="hud-chapter">01 · 开屏入场</span>
-          <span id="hud-loop-tag" class="hud-loop-badge">扫码边玩边听</span>
+          <span id="hud-chapter-name" class="hud-chapter">01 · 字己开屏</span>
+          <span id="hud-loop-tag" class="hud-loop-badge">极简光标入场</span>
         </div>
 
         <div class="hud-pill hud-right">
@@ -43,62 +43,18 @@
       <div id="deck-viewport" class="deck-viewport">
         <div id="deck-stage" class="deck-stage">
 
-          <!-- ==================== SLIDE 01: 开屏入场 ==================== -->
-          <section id="mod-1" class="module is-active" data-index="0" data-title="01 · 开屏入场" data-loop="扫码边玩边听">
-            <div class="s1-hero-grid">
-              <div class="s1-hero-left">
-                <div class="s1-badge-row">
-                  <span class="tag tag-dark">01 // OPEN-SOURCE PERSONALIZED IME</span>
-                  <span class="tag tag-rust">10 分钟技术路演 + 实时联机竞技</span>
+          <!-- ==================== SLIDE 01: 字己开屏 ==================== -->
+          <section id="mod-1" class="module is-active" data-index="0" data-title="01 · 字己开屏" data-loop="极简光标入场">
+            <div class="s1-cursor-stage">
+              <div class="s1-stage-center">
+                <div class="s1-input-line">
+                  <span id="s1-typed-text" class="s1-typed-text" aria-live="polite"></span>
+                  <span id="s1-caret" class="s1-caret" aria-hidden="true"></span>
                 </div>
-
-                <div class="s1-title-block">
-                  <h1 class="s1-mega-title">Personal-IME</h1>
-                  <div class="s1-subtitle-zh">开源个人化中文输入法</div>
+                <div id="s1-ime-popup" class="s1-ime-popup" aria-hidden="true">
+                  <ol id="s1-cand-list" class="s1-cand-list"></ol>
                 </div>
-
-                <p class="s1-lead-quote">
-                  台下可以现在扫码进《厚德大道》实时联机对战，上面我们同步开讲，右侧实时挂榜。
-                </p>
-
-                <div class="s1-meta-strip">
-                  <div class="s1-meta-card">
-                    <span class="s1-meta-k">ARENA</span>
-                    <b>厚德大道 2.5D 肉鸽竞速</b>
-                    <small>邻键宽容 / 自动补全 / 手慌防误触实感道具</small>
-                  </div>
-                  <div class="s1-meta-card">
-                    <span class="s1-meta-k">STACK</span>
-                    <b>Rime-ice + Ranker + Qwen 29M</b>
-                    <small>全本地闭环 · 毫秒级重排 · 端侧增量微调</small>
-                  </div>
-                </div>
-
-                <div class="s1-controls-hint">
-                  <span>操作提示：按 <code>Space</code> 或 <code>→</code> 进入正文并自动展开右侧 480px 实时榜</span>
-                </div>
-              </div>
-
-              <div class="s1-hero-right">
-                <div class="s1-qr-card">
-                  <div class="s1-qr-eyebrow">SCAN TO JOIN ARENA // 现场扫码直连</div>
-                  <div id="opening-qr-box" class="opening-qr-box" aria-label="厚德大道实时对战二维码"></div>
-
-                  <div class="s1-url-stack">
-                    <div class="s1-url-item is-primary">
-                      <span class="s1-url-label">主短域名</span>
-                      <code class="s1-url-code">https://rime.是.gay</code>
-                    </div>
-                    <div class="s1-url-item">
-                      <span class="s1-url-label">真实解析网址（Punycode）</span>
-                      <code id="opening-url-puny" class="s1-url-code">https://rime.xn--0iv.gay</code>
-                    </div>
-                  </div>
-
-                  <div class="s1-wx-tip">
-                    微信扫码如遇提示，请点右上角「在默认浏览器打开」
-                  </div>
-                </div>
+                <div id="s1-subline" class="s1-subline">Personal-IME · 开源端侧个人化中文输入法</div>
               </div>
             </div>
           </section>
@@ -325,7 +281,7 @@
                   <div class="s4-tier-kpi">低置信长句门控介入 · INT8 ~30MB</div>
                   <div class="s4-tier-specs">
                     <span>音节约束 Beam Search 锁读音</span>
-                    <span>闲时 LoRA 本地微调离线进化</span>
+                    <span>PC 端本地增量微调</span>
                   </div>
                 </article>
               </div>
@@ -344,16 +300,16 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 05: L2 Ranker 与 L3 小模型训练机制 ==================== -->
-          <section id="mod-5" class="module" data-index="4" data-title="05 · L2 Ranker 与 L3 小模型训练机制" data-loop="训练与端侧推理">
+          <!-- ==================== SLIDE 05: 推理、微调与演进路线 ==================== -->
+          <section id="mod-5" class="module" data-index="4" data-title="05 · 推理、微调与演进路线" data-loop="实测边界与路线图">
             <div class="mod-head">
               <div>
-                <div class="kicker">05 // TRAINING &amp; ON-DEVICE INFERENCE · 训练与端侧推理</div>
-                <h2 class="h1">L2 轻量 Ranker 与 <span class="rust">L3 29M 小模型</span>如何训练和端侧推理？</h2>
+                <div class="kicker">05 // INFERENCE, TUNING &amp; ROADMAP · 推理与演进路线</div>
+                <h2 class="h1">L2 Ranker 与 <span class="rust">L3 29M</span> 的端侧推理与演进路线</h2>
               </div>
               <div class="stage-stamp">
                 <span class="stamp-k">ENGINEERING DEPTH</span>
-                <span class="stamp-v">Pairwise 排序 + 约束解码 + INT8 + LoRA</span>
+                <span class="stamp-v">Pairwise 排序 + 约束解码 + 路线图</span>
               </div>
             </div>
 
@@ -368,7 +324,7 @@
                 <div class="s5-mech-list">
                   <div class="s5-mech-box">
                     <span class="s5-mech-k">01 · 思路来源与样本构造</span>
-                    <p>参考<strong>水杉输入法</strong>等开源轻量排序思路；基于用户真实选词构造样本：<strong>最终上屏词 = 正样本</strong>，<strong>排在前面被跳过的候选 = 负样本</strong>。</p>
+                    <p>复用并借鉴<strong>水杉输入法</strong>等开源 <code>.ort</code> 前缀树重排底座，叠加本地个人权重；<strong>上屏词 = 正样本</strong>，<strong>被跳过候选 = 负样本</strong>。</p>
                   </div>
 
                   <div class="s5-mech-box">
@@ -389,31 +345,31 @@
               </article>
 
               <!-- Right Column: L3 Qwen 29M -->
-              <article class="s5-col-card col-rust is-veiled" data-step="1" data-veil-hint="点击或按 Space 揭晓右侧：L3 Qwen 29M 端侧训练与推理">
+              <article class="s5-col-card col-rust is-veiled" data-step="1" data-veil-hint="点击或按 Space 展开：L3 Qwen 29M 端侧推理与路线图">
                 <div class="s5-col-head">
                   <span class="tag tag-rust">RIGHT · L3 QWEN 29M 端侧小模型</span>
-                  <h3>约束解码 + INT8 + 手机端微调</h3>
+                  <h3>约束解码 + INT8 推理 + 落地路线图</h3>
                 </div>
 
                 <div class="s5-mech-list">
                   <div class="s5-mech-box">
-                    <span class="s5-mech-k">01 · 预训练底座（无需从零训）</span>
-                    <p>基于轻量预训练中文小模型（<strong>~29M 参数</strong>）底座起步，直接继承基础中文语义与搭配能力。</p>
+                    <span class="s5-mech-k">01 · 预训练底座与实测表现</span>
+                    <p>基于 <strong>29M</strong> 轻量中文底座起步；PC CPU INT8 实测 <code>96.1 ms</code>，16 条真实错键样本首选准确率从 <strong>37.5%</strong> 升至 <strong>62.5% / 75%</strong>。</p>
                   </div>
 
                   <div class="s5-mech-box">
                     <span class="s5-mech-k">02 · 约束解码防幻觉</span>
-                    <p>推理端用 <strong>拼音音节约束 Beam Search + KV-Cache</strong>，强限定模型只输出匹配当前拼音的合法汉字，彻底杜绝胡言乱语。</p>
+                    <p>推理端用 <strong>拼音音节约束 Beam Search + KV-Cache</strong>，强限定只输出匹配当前拼音的合法汉字，彻底杜绝幻觉。</p>
                   </div>
 
                   <div class="s5-mech-box">
-                    <span class="s5-mech-k">03 · CPU INT8 量化瘦身</span>
-                    <p>通过 <strong>CPU INT8 动态量化</strong>把模型体量压到约 <code>30MB</code>，无独立显卡也能在端侧流畅运行。</p>
+                    <span class="s5-mech-k">03 · 端侧落地边界（PC 优先 / 手机轻量）</span>
+                    <p>29M INT8 约 <code>29 MB</code>，现阶段主推 PC 跑完整 L1+L2+L3 与个人微调；移动端受 ROM 内存与 NPU 碎片化限制先落轻量 L1+L2。</p>
                   </div>
 
                   <div class="s5-mech-box is-highlight-rust">
-                    <span class="s5-mech-k">04 · 手机闲时 LoRA 离线进化</span>
-                    <p>在手机充电 / 空闲时段，用本地确认上屏语料做 <strong>LoRA 低秩微调</strong>（仅更新几百 KB 旁路参数），实现离线进化与隐私闭环。</p>
+                    <span class="s5-mech-k">04 · 后续演进路线图</span>
+                    <p>C++/Rust 封装推理内核并合入开源原生客户端；0.6B -&gt; 29M 知识蒸馏 + Trie 约束；局域网 PC 协同微调回传几百 KB LoRA，零云端上传。</p>
                   </div>
                 </div>
               </article>
@@ -532,7 +488,7 @@
             <div class="s7-qa-grid">
               <div class="qa-card">
                 <span class="qa-num">01</span>
-                <p>「手机上真的能训练 29M 小模型吗？会不会很耗电或者发烫？」</p>
+                <p>「为什么目前主推 PC 跑 29M 推理与微调，而不是直接在手机 NPU 上训练？」</p>
               </div>
               <div class="qa-card">
                 <span class="qa-num">02</span>
@@ -666,9 +622,9 @@
       <div class="chapter-drawer-grid">
         <button type="button" class="topo-node" data-topo="0">
           <span class="cd-num">01</span>
-          <span class="cd-tag">扫码边玩边听</span>
-          <strong class="cd-title">开屏入场</strong>
-          <span class="cd-desc">Personal-IME 标题与双域名巨幅入场二维码</span>
+          <span class="cd-tag">极简光标入场</span>
+          <strong class="cd-title">字己开屏</strong>
+          <span class="cd-desc">灰黑极简光标入场与缺字拼音重排上屏演绎</span>
         </button>
 
         <button type="button" class="topo-node" data-topo="1">
@@ -694,9 +650,9 @@
 
         <button type="button" class="topo-node" data-topo="4">
           <span class="cd-num">05</span>
-          <span class="cd-tag">训练与端侧推理</span>
-          <strong class="cd-title">L2 Ranker 与 L3 训练机制</strong>
-          <span class="cd-desc">Pairwise 选词排序 + 约束 Beam Search + INT8 + LoRA</span>
+          <span class="cd-tag">实测边界与路线图</span>
+          <strong class="cd-title">推理与路线图</strong>
+          <span class="cd-desc">L2 .ort 重排底座、L3 PC 实测边界与后续演进路线</span>
         </button>
 
         <button type="button" class="topo-node" data-topo="5">
@@ -736,6 +692,6 @@
     </div>
   </div>
 
-  <script src="/static/js/stage.js?v=7"></script>
+  <script src="/static/js/stage.js?v=8"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@
   const STAGE_WIDTH = 1920;
   const STAGE_HEIGHT = 1080;
   const POLL_INTERVAL_MS = 2500;
-  const INTERACTIVE_MOD_INDEX = 1; // Auto-hidden on Slide 01; auto-opens on Slide 02..07
+  const INTERACTIVE_MOD_INDEX = 1; // Auto-hidden on Slide 01 & final Slide 08; auto-opens on Slide 02..07
   const DEFAULT_QR_URL = "https://rime.xn--0iv.gay/";
 
   // ---------------------------------------------------------------------------
@@ -272,6 +272,11 @@
     qaTopScore: document.getElementById("qa-top-score"),
     qaTopName: document.getElementById("qa-top-name"),
     qaOnline: document.getElementById("qa-online"),
+    qaMatchesMeta: document.getElementById("qa-matches-meta"),
+    qaBoardSyncBadge: document.getElementById("qa-board-sync-badge"),
+    qaFinalBoardEmpty: document.getElementById("qa-final-board-empty"),
+    qaFinalBoardList: document.getElementById("qa-final-board-list"),
+    qaFinalQr: document.getElementById("qa-final-qr"),
     openResetBtn: document.getElementById("open-reset-btn"),
     resetModal: document.getElementById("reset-modal"),
     closeResetBtn: document.getElementById("close-reset-btn"),
@@ -663,7 +668,7 @@
     dom.hudLoopTag.textContent = active.dataset.loop || "";
     dom.topoNodes.forEach((n) => n.classList.toggle("is-current", Number(n.dataset.topo) === idx));
 
-    if (idx === 4 || idx === 5) {
+    if (idx === 5 || idx === 6) {
       hydrateSlide06Images();
     }
 
@@ -694,9 +699,10 @@
     dom.nextBtn.disabled = idx === dom.modules.length - 1;
 
     if (!state.sidebarManualOverride) {
-      if (idx >= INTERACTIVE_MOD_INDEX && !state.sidebarVisible) {
+      const shouldShowSidebar = idx >= INTERACTIVE_MOD_INDEX && idx < dom.modules.length - 1;
+      if (shouldShowSidebar && !state.sidebarVisible) {
         setSidebarVisible(true, false);
-      } else if (idx < INTERACTIVE_MOD_INDEX && state.sidebarVisible) {
+      } else if (!shouldShowSidebar && state.sidebarVisible) {
         setSidebarVisible(false, false);
       }
     }
@@ -820,6 +826,9 @@
     if (dom.s1PortalQr) {
       dom.s1PortalQr.innerHTML = QR_ALGO.toSvg(playUrl, { bg: "#FAF7F0", fg: "#181A1F" });
     }
+    if (dom.qaFinalQr) {
+      dom.qaFinalQr.innerHTML = svgMarkup;
+    }
     if (dom.playUrlText) {
       dom.playUrlText.textContent = playUrl;
     }
@@ -863,6 +872,15 @@
     if (dom.qaTopScore) dom.qaTopScore.textContent = String(topScore);
     if (dom.qaTopName) dom.qaTopName.textContent = champName;
     if (dom.qaOnline) dom.qaOnline.textContent = `${onlineCount} / ${registeredCount}`;
+    if (dom.qaMatchesMeta) {
+      dom.qaMatchesMeta.textContent = (activeRooms > 0 || completedMatches > 0)
+        ? `对局 ${activeRooms} 桌 · 完赛 ${completedMatches} 场`
+        : "等待开局";
+    }
+    if (dom.qaBoardSyncBadge) {
+      dom.qaBoardSyncBadge.textContent = "2.5s 自动同步";
+      dom.qaBoardSyncBadge.classList.remove("is-error");
+    }
 
     if (entries.length > 0 || activeRooms > 0 || completedMatches > 0) {
       const top3 = entries.slice(0, 3);
@@ -889,9 +907,12 @@
     if (entries.length === 0) {
       dom.boardEmpty.hidden = false;
       dom.boardList.hidden = true;
+      if (dom.qaFinalBoardEmpty) dom.qaFinalBoardEmpty.hidden = false;
+      if (dom.qaFinalBoardList) dom.qaFinalBoardList.hidden = true;
       if (state.lastBoardSig !== "") {
         state.lastBoardSig = "";
         dom.boardList.innerHTML = "";
+        if (dom.qaFinalBoardList) dom.qaFinalBoardList.innerHTML = "";
       }
       state.knownRanks.clear();
       return;
@@ -899,6 +920,8 @@
 
     dom.boardEmpty.hidden = true;
     dom.boardList.hidden = false;
+    if (dom.qaFinalBoardEmpty) dom.qaFinalBoardEmpty.hidden = true;
+    if (dom.qaFinalBoardList) dom.qaFinalBoardList.hidden = false;
 
     const boardSig = entries
       .map((entry, idx) => {
@@ -962,6 +985,50 @@
       .join("");
     state.knownRanks = nextKnown;
     dom.boardList.innerHTML = html;
+    if (dom.qaFinalBoardList) {
+      dom.qaFinalBoardList.innerHTML = entries
+        .map((entry, idx) => {
+          const rank = Number(entry.rank || idx + 1);
+          const rankClass = rank <= 3 ? ` rank-${rank}` : "";
+          const wins = Number(entry.wins ?? 0);
+          const losses = Number(entry.losses ?? 0);
+          const streak = Number(entry.win_streak ?? 0);
+          const bounty = Number(entry.bounty_coins ?? 0);
+          const scoreVal = Math.round(Number(entry.score ?? 0));
+
+          const tags = [`<span class="s7-lb-tag">${wins}胜 ${losses}负</span>`];
+          if (streak > 0) tags.push(`<span class="s7-lb-tag">${streak}连胜</span>`);
+          if (bounty > 0) tags.push(`<span class="s7-lb-tag">悬赏 ${bounty}</span>`);
+
+          let badgeLabel = "";
+          if (entry.status === "playing") badgeLabel = "激战中";
+          else if (streak >= 2) badgeLabel = `${streak}连胜`;
+          const badgeHtml = badgeLabel ? `<span class="s7-lb-badge">${escapeHtml(badgeLabel)}</span>` : "";
+          const statusText = entry.status === "playing"
+            ? "对局中"
+            : entry.status === "offline"
+            ? "离线"
+            : "在线";
+
+          return `
+            <li class="s7-lb-row${rankClass}">
+              <div class="s7-lb-rank">${rank}</div>
+              <div class="s7-lb-main">
+                <div class="s7-lb-name-line">
+                  <span class="s7-lb-nick">${escapeHtml(entry.nickname || "匿名")}</span>
+                  ${badgeHtml}
+                </div>
+                <div class="s7-lb-tags">${tags.join("")}</div>
+              </div>
+              <div class="s7-lb-score-col">
+                <div class="s7-lb-score">${scoreVal} 分</div>
+                <div class="s7-lb-status">${statusText}</div>
+              </div>
+            </li>
+          `;
+        })
+        .join("");
+    }
   }
 
   function pollLeaderboard() {
@@ -978,6 +1045,10 @@
       .catch(() => {
         dom.pollBadge.textContent = "等待重连";
         dom.pollBadge.classList.add("is-error");
+        if (dom.qaBoardSyncBadge) {
+          dom.qaBoardSyncBadge.textContent = "等待重连";
+          dom.qaBoardSyncBadge.classList.add("is-error");
+        }
       })
       .finally(() => {
         if (timeoutId !== null) clearTimeout(timeoutId);
@@ -1175,7 +1246,7 @@
   dom.prevBtn.disabled = true;
   dom.nextBtn.disabled = dom.modules.length <= 1;
   dom.topoNodes.forEach((n) => n.classList.toggle("is-current", Number(n.dataset.topo) === 0));
-  if (state.currentMod === 4 || state.currentMod === 5) {
+  if (state.currentMod === 5 || state.currentMod === 6) {
     hydrateSlide06Images();
   }
   syncSlide01CoverState(state.currentMod);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Personal-IME | 开源个人化中文输入法 · 路演控制台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141820'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='15' font-weight='800' fill='%23C8432A'%3EPI%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/css/stage.css?v=16" />
+  <link rel="stylesheet" href="/static/css/stage.css?v=17" />
 </head>
 <body class="is-slide-1">
   <div id="stage-shell" class="stage-shell is-sidebar-hidden is-slide-1">
@@ -18,7 +18,7 @@
       <!-- Floating Top Chrome (outside 1920x1080 stage) -->
       <div class="floating-hud" aria-label="演示控制">
         <div class="hud-pill hud-left">
-          <button id="toggle-map-btn" class="hud-map-btn" type="button" title="打开 7 页目录抽屉 (M)">
+          <button id="toggle-map-btn" class="hud-map-btn" type="button" title="打开 8 页目录抽屉 (M)">
             <span class="map-ico">[M]</span>
             <span>章节目录</span>
           </button>
@@ -404,11 +404,105 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 02: 为什么重做输入法 ==================== -->
-          <section id="mod-2" class="module" data-index="1" data-title="02 · 为什么重做输入法" data-loop="问题与立项">
+          <!-- ==================== SLIDE 02: 实时体验演练场 ==================== -->
+          <section id="mod-arena" class="module" data-index="1" data-title="02 · 实时体验演练场" data-loop="交互沙盒">
             <div class="mod-head">
               <div>
-                <div class="kicker">02 // PROBLEM STATEMENT · 问题与立项</div>
+                <div class="kicker">02 // INTERACTIVE SANDBOX · 实时体验演练场</div>
+                <h2 class="h1">为了更直观感受项目特点，做了一个<span class="rust">实时演练场</span></h2>
+              </div>
+              <div class="stage-stamp">
+                <span class="stamp-k">LIVE SANDBOX</span>
+                <span class="stamp-v">厚德大道 · 边玩边听</span>
+              </div>
+            </div>
+
+            <div class="sa-grid">
+              <article class="sa-card is-ok">
+                <div class="sa-card-top">
+                  <div class="sa-ico-box is-ok" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="32" height="32" fill="none">
+                      <rect x="4" y="9" width="28" height="18" rx="4" fill="#CCFBF1" stroke="#0F766E" stroke-width="2" />
+                      <line x1="10" y1="15" x2="12" y2="15" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" />
+                      <line x1="17" y1="15" x2="19" y2="15" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" />
+                      <line x1="24" y1="15" x2="26" y2="15" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" />
+                      <line x1="11" y1="21.5" x2="25" y2="21.5" stroke="#0F766E" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.55" />
+                      <circle cx="29" cy="8.5" r="5" fill="#0F766E" />
+                      <path d="M26.8 8.6L28.3 10.1L31.4 6.9" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </div>
+                  <span class="tag tag-ok">01 · 手感具象化</span>
+                </div>
+                <h3>把输入法特性变成道具</h3>
+                <p>邻键宽容、智能补全、按错手慌惩罚，不用干听概念，上手即体感。</p>
+                <div class="sa-chips">
+                  <code>邻键容错</code>
+                  <code>自动补全</code>
+                  <code>手慌反馈</code>
+                </div>
+              </article>
+
+              <article class="sa-card is-blue">
+                <div class="sa-card-top">
+                  <div class="sa-ico-box is-blue" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="32" height="32" fill="none">
+                      <circle cx="11" cy="18" r="5.5" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2" />
+                      <circle cx="25" cy="18" r="5.5" fill="#1D4ED8" stroke="#1D4ED8" stroke-width="2" />
+                      <path d="M16.5 14.5L19.5 14.5M18 12.5L20 14.5L18 16.5" stroke="#1D4ED8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                      <path d="M19.5 21.5L16.5 21.5M18 19.5L16 21.5L18 23.5" stroke="#0F766E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                      <line x1="6" y1="29" x2="30" y2="29" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3" stroke-opacity="0.45" />
+                      <path d="M27.5 7V11M25.5 9H29.5" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                  </div>
+                  <span class="tag tag-blue">02 · 实时对抗</span>
+                </div>
+                <h3>60 秒联机追逐与约战</h3>
+                <p>支持随机匹配，或输入 4 位玩家编号，直接和身旁同学来一局。</p>
+                <div class="sa-chips">
+                  <code>60 秒冲线</code>
+                  <code>4 位编号约战</code>
+                  <code>实时同步</code>
+                </div>
+              </article>
+
+              <article class="sa-card is-rust">
+                <div class="sa-card-top">
+                  <div class="sa-ico-box is-rust" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="32" height="32" fill="none">
+                      <rect x="6" y="10" width="14" height="19" rx="3" transform="rotate(-8 6 10)" fill="#FCE7E2" stroke="#C8432A" stroke-width="2" />
+                      <rect x="14" y="7" width="15" height="20" rx="3" fill="#FFFFFF" stroke="#141820" stroke-width="2" />
+                      <polygon points="21.5,11 23,14.5 26.5,15.5 23.5,17.5 24,21.5 21.5,19.3 19,21.5 19.5,17.5 16.5,15.5 20,14.5" fill="#FCD34D" stroke="#C8432A" stroke-width="1.3" stroke-linejoin="round" />
+                      <circle cx="28" cy="27" r="4" fill="#C8432A" />
+                    </svg>
+                  </div>
+                  <span class="tag tag-rust">03 · 课堂彩蛋</span>
+                </div>
+                <h3>抽卡、大喇叭与实时榜</h3>
+                <p>开局随机抽卡、商城可发全场大喇叭与悬赏，右侧榜单持续刷新。</p>
+                <div class="sa-chips">
+                  <code>开局抽卡</code>
+                  <code>全场大喇叭</code>
+                  <code>右侧挂榜</code>
+                </div>
+              </article>
+            </div>
+
+            <div class="sa-foot-bar">
+              <span class="sa-foot-tag">PLAY NOW · 台下随时加入</span>
+              <p>扫右侧二维码或点群链接即可进场；<strong>全程静音无音效</strong>，接下来正式进入项目正文。</p>
+              <div class="sa-foot-urls">
+                <code>rime.是.gay</code>
+                <span class="sa-foot-sep">/</span>
+                <code>47.122.111.202</code>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== SLIDE 03: 为什么重做输入法 ==================== -->
+          <section id="mod-2" class="module" data-index="2" data-title="03 · 为什么重做输入法" data-loop="问题与立项">
+            <div class="mod-head">
+              <div>
+                <div class="kicker">03 // PROBLEM STATEMENT · 问题与立项</div>
                 <h2 class="h1">商业输入法已经很顺手，为什么还要<span class="rust">重做输入法</span>？</h2>
               </div>
               <div class="stage-stamp">
@@ -537,11 +631,11 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 03: 三大核心特点 ==================== -->
-          <section id="mod-3" class="module" data-index="2" data-title="03 · 三大核心特点" data-loop="产品定位">
+          <!-- ==================== SLIDE 04: 三大核心特点 ==================== -->
+          <section id="mod-3" class="module" data-index="3" data-title="04 · 三大核心特点" data-loop="产品定位">
             <div class="mod-head">
               <div>
-                <div class="kicker">03 // PRODUCT PILLARS · 产品定位</div>
+                <div class="kicker">04 // PRODUCT PILLARS · 产品定位</div>
                 <h2 class="h1">知己（Personal-IME）的<span class="rust">三大核心特点</span></h2>
               </div>
               <div class="stage-stamp">
@@ -689,11 +783,11 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 04: 三层重构雾凇输入法 ==================== -->
-          <section id="mod-4" class="module" data-index="3" data-title="04 · 三层重构雾凇输入法" data-loop="技术架构">
+          <!-- ==================== SLIDE 05: 三层重构雾凇输入法 ==================== -->
+          <section id="mod-4" class="module" data-index="4" data-title="05 · 三层重构雾凇输入法" data-loop="技术架构">
             <div class="mod-head">
               <div>
-                <div class="kicker">04 // THREE-TIER ARCHITECTURE · 技术架构</div>
+                <div class="kicker">05 // THREE-TIER ARCHITECTURE · 技术架构</div>
                 <h2 class="h1">基于开源 <span class="rust">Rime-ice（雾凇拼音）</span>的三层重构</h2>
               </div>
               <div class="stage-stamp">
@@ -854,11 +948,11 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 05: 推理、微调与演进路线 ==================== -->
-          <section id="mod-5" class="module" data-index="4" data-title="05 · 推理、微调与演进路线" data-loop="实测边界与路线图">
+          <!-- ==================== SLIDE 06: 实测对照与演进路线 ==================== -->
+          <section id="mod-5" class="module" data-index="5" data-title="06 · 实测对照与演进路线" data-loop="实测边界与路线图">
             <div class="mod-head">
               <div>
-                <div class="kicker">05 // BENCHMARK &amp; ROADMAP · 实测对照与演进路线</div>
+                <div class="kicker">06 // BENCHMARK &amp; ROADMAP · 实测对照与演进路线</div>
                 <h2 class="h1">L2 重排、L3 端侧实测与 <span class="rust">后续路线</span></h2>
               </div>
               <div class="stage-stamp">
@@ -1098,11 +1192,11 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 06: 小组分工与 AI 协作者 ==================== -->
-          <section id="mod-6" class="module" data-index="5" data-title="06 · 小组分工与 AI 协作者" data-loop="团队协作">
+          <!-- ==================== SLIDE 07: 小组分工与 AI 协作者 ==================== -->
+          <section id="mod-6" class="module" data-index="6" data-title="07 · 小组分工与 AI 协作者" data-loop="团队协作">
             <div class="mod-head">
               <div>
-                <div class="kicker">06 // TEAM &amp; AI COLLABORATOR · 团队协作</div>
+                <div class="kicker">07 // TEAM &amp; AI COLLABORATOR · 团队协作</div>
                 <h2 class="h1">小组分工与 <span class="rust">核心 AI 协作者</span></h2>
               </div>
               <div class="stage-stamp">
@@ -1194,148 +1288,81 @@
             </div>
           </section>
 
-          <!-- ==================== SLIDE 07: 互动提问与实时榜首 ==================== -->
-          <section id="mod-7" class="module" data-index="6" data-title="07 · 互动提问与实时榜首" data-loop="Q&A · 互动交流">
+          <!-- ==================== SLIDE 08: 现场质询与实时榜单 ==================== -->
+          <section id="mod-7" class="module" data-index="7" data-title="08 · 现场质询与实时榜单" data-loop="Q&A · 实时终局榜">
             <div class="mod-head">
               <div>
-                <div class="kicker">07 // INTERACTIVE Q&amp;A &amp; FINAL SPRINT · 收官互动</div>
-                <h2 class="h1">欢迎<span class="rust">举手提问</span></h2>
+                <div class="kicker">08 // OPEN Q&amp;A &amp; LIVE ARENA · 现场质询与实时榜单</div>
+                <h2 class="h1">感谢聆听，欢迎<span class="rust">现场质询</span></h2>
               </div>
               <div class="stage-stamp">
-                <span class="stamp-k">OPEN DISCUSSION</span>
-                <span class="stamp-v">欢迎硬核挑刺 · 台下继续冲榜</span>
+                <span class="stamp-k">OPEN Q&amp;A</span>
+                <span class="stamp-v">实时同步 · 最后冲榜</span>
               </div>
             </div>
 
-            <div class="s7-qa-grid">
-              <div class="qa-card">
-                <div class="qa-side">
-                  <span class="qa-num">01</span>
-                  <span class="qa-ico is-blue" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
-                      <path d="M6 21A11 11 0 1 1 28 21" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" />
-                      <line x1="17" y1="18" x2="23.5" y2="11.5" stroke="#C8432A" stroke-width="2.2" stroke-linecap="round" />
-                      <circle cx="17" cy="18" r="2.8" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2" />
-                      <line x1="10" y1="25.5" x2="24" y2="25.5" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-opacity="0.35" />
+            <div class="s7-final-layout">
+              <div class="s7-board-stage">
+                <div class="s7-champ-bar">
+                  <div class="s7-champ-left">
+                    <span class="sonar-dot"></span>
+                    <div class="s7-champ-meta">
+                      <span class="s7-champ-k">LIVE ARENA CHAMPION // 当前榜首</span>
+                      <strong id="qa-top-name" class="s7-champ-name">虚位以待</strong>
+                    </div>
+                  </div>
+                  <div class="s7-champ-metrics">
+                    <div class="s7-metric">
+                      <span>榜首最高分</span>
+                      <strong id="qa-top-score" class="qa-score-val">0</strong>
+                    </div>
+                    <div class="s7-metric">
+                      <span>实时在线 / 参赛</span>
+                      <strong id="qa-online" class="qa-online-val">0 / 0</strong>
+                    </div>
+                    <div class="s7-metric">
+                      <span>实时战况</span>
+                      <strong id="qa-matches-meta" class="s7-matches-val">等待开局</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="s7-board-card">
+                  <div class="s7-board-head">
+                    <h3>厚德大道 · 实时积分榜 TOP 10</h3>
+                    <span id="qa-board-sync-badge" class="s7-sync-badge">2.5s 自动同步</span>
+                  </div>
+
+                  <div id="qa-final-board-empty" class="s7-board-empty">
+                    <strong>等待首位选手上榜</strong>
+                    <span>扫码或打开群链接进入《厚德大道》，实时战绩将同步登榜。</span>
+                  </div>
+
+                  <ol id="qa-final-board-list" class="s7-final-board-list" hidden></ol>
+                </div>
+              </div>
+
+              <aside class="s7-qa-side" aria-label="扫码冲榜与开源仓库">
+                <div class="s7-qr-card">
+                  <div class="s7-qr-eyebrow">SCAN TO JOIN</div>
+                  <h3>扫码参与最后冲榜</h3>
+                  <div id="qa-final-qr" class="s7-qr-box" aria-label="手机扫码访问厚德大道"></div>
+                  <div class="s7-qr-domain-main"><code>rime.是.gay</code></div>
+                  <div class="s7-qr-domain-puny"><code>rime.xn--0iv.gay</code></div>
+                  <div class="s7-qr-backup"><span>备用</span><code>https://47.122.111.202</code></div>
+                </div>
+
+                <div class="s7-close-card">
+                  <div class="s7-close-brand">知己（Personal-IME）</div>
+                  <div class="s7-close-sub">开源端侧个人化中文输入法</div>
+                  <a class="qa-github-badge" href="https://github.com/LilyCarry/personal-ime" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
+                    <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
                     </svg>
-                  </span>
+                    <span>LilyCarry/personal-ime</span>
+                  </a>
                 </div>
-                <div class="qa-body">
-                  <span class="qa-cat is-blue">架构与延迟</span>
-                  <p>「L1 雾凇、L2 Ranker、L3 小模型三层叠在一起，打字不会变慢吗？」</p>
-                </div>
-              </div>
-
-              <div class="qa-card">
-                <div class="qa-side">
-                  <span class="qa-num">02</span>
-                  <span class="qa-ico is-rust" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
-                      <rect x="4" y="8" width="15" height="12" rx="2" fill="#FCE7E2" stroke="#C8432A" stroke-width="2" />
-                      <line x1="8.5" y1="24" x2="14.5" y2="24" stroke="#C8432A" stroke-width="2" stroke-linecap="round" />
-                      <rect x="22.5" y="7" width="8" height="18" rx="2" fill="#FFFFFF" stroke="#141820" stroke-width="2" />
-                      <circle cx="26.5" cy="21.5" r="1" fill="#C8432A" />
-                      <line x1="19" y1="14" x2="22.5" y2="14" stroke="#C8432A" stroke-width="1.8" stroke-dasharray="2 2" />
-                    </svg>
-                  </span>
-                </div>
-                <div class="qa-body">
-                  <span class="qa-cat is-rust">端侧硬件边界</span>
-                  <p>「为什么目前主推 PC 跑 29M 推理与微调，而不是直接在手机 NPU 上训练？」</p>
-                </div>
-              </div>
-
-              <div class="qa-card">
-                <div class="qa-side">
-                  <span class="qa-num">03</span>
-                  <span class="qa-ico is-ok" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
-                      <path d="M17 5L27 9.5V17.5C27 23.2 22.8 27.2 17 29.5C11.2 27.2 7 23.2 7 17.5V9.5L17 5Z" fill="#CCFBF1" stroke="#0F766E" stroke-width="2" stroke-linejoin="round" />
-                      <rect x="13" y="15.5" width="8" height="6.5" rx="1.5" fill="#0F766E" />
-                      <path d="M14.5 15.5V13.5C14.5 12.1 15.6 11 17 11C18.4 11 19.5 12.1 19.5 13.5V15.5" stroke="#0F766E" stroke-width="2" stroke-linecap="round" />
-                      <circle cx="17" cy="18.7" r="1" fill="#FFFFFF" />
-                    </svg>
-                  </span>
-                </div>
-                <div class="qa-body">
-                  <span class="qa-cat is-ok">隐私与迁移</span>
-                  <p>「个人词库和本地微调权重怎么保证隐私？以后换手机怎么办？」</p>
-                </div>
-              </div>
-
-              <div class="qa-card">
-                <div class="qa-side">
-                  <span class="qa-num">04</span>
-                  <span class="qa-ico is-blue" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
-                      <line x1="17" y1="8.5" x2="8.5" y2="23" stroke="#1D4ED8" stroke-width="1.8" stroke-opacity="0.55" />
-                      <line x1="17" y1="8.5" x2="25.5" y2="23" stroke="#1D4ED8" stroke-width="1.8" stroke-opacity="0.55" />
-                      <line x1="8.5" y1="23" x2="25.5" y2="23" stroke="#1D4ED8" stroke-width="1.8" stroke-opacity="0.55" />
-                      <circle cx="17" cy="8.5" r="3.6" fill="#1D4ED8" />
-                      <circle cx="8.5" cy="23" r="3.2" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2" />
-                      <circle cx="25.5" cy="23" r="3.2" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2" />
-                      <path d="M12.5 18H15L16.5 15L18.5 21L20 18H22" stroke="#C8432A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </span>
-                </div>
-                <div class="qa-body">
-                  <span class="qa-cat is-blue">百人联机架构</span>
-                  <p>「刚才玩的《厚德大道》全班 100 人同时联机，服务器扛得住吗？延迟多少？」</p>
-                </div>
-              </div>
-
-              <div class="qa-card qa-card-wide">
-                <div class="qa-side">
-                  <span class="qa-num">05</span>
-                  <span class="qa-ico is-rust" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34" fill="none">
-                      <rect x="4" y="10" width="22" height="16" rx="3.5" fill="#FCE7E2" stroke="#C8432A" stroke-width="2" />
-                      <line x1="8.5" y1="15" x2="10.5" y2="15" stroke="#C8432A" stroke-width="2" stroke-linecap="round" />
-                      <line x1="14" y1="15" x2="16" y2="15" stroke="#C8432A" stroke-width="2" stroke-linecap="round" />
-                      <line x1="19.5" y1="15" x2="21.5" y2="15" stroke="#C8432A" stroke-width="2" stroke-linecap="round" />
-                      <line x1="9" y1="21" x2="21" y2="21" stroke="#C8432A" stroke-width="2" stroke-linecap="round" stroke-opacity="0.55" />
-                      <polygon points="26.5,5 28,8.5 31.5,10 28,11.5 26.5,15 25,11.5 21.5,10 25,8.5" fill="#FCD34D" stroke="#141820" stroke-width="1.3" stroke-linejoin="round" />
-                    </svg>
-                  </span>
-                </div>
-                <div class="qa-body">
-                  <span class="qa-cat is-rust">演练场与输入法</span>
-                  <p>「小游戏里的邻键容错、自动补全、按错手慌，和输入法本身有什么关系？」</p>
-                </div>
-              </div>
-            </div>
-
-            <div class="qa-live-banner">
-              <div class="qa-live-left">
-                <span class="sonar-dot"></span>
-                <div>
-                  <div class="qa-live-k">LIVE ARENA CHAMPION // 当前榜首实时战况</div>
-                  <div class="qa-live-sub">提问交流的同时，欢迎台下发起最后一轮冲榜</div>
-                </div>
-              </div>
-              <div class="qa-live-metrics">
-                <div class="qa-metric">
-                  <span>当前榜首最高分</span>
-                  <strong id="qa-top-score" class="qa-score-val">0</strong>
-                </div>
-                <div class="qa-metric">
-                  <span>当前榜首冠军</span>
-                  <strong id="qa-top-name" class="qa-champ-val">虚位以待</strong>
-                </div>
-                <div class="qa-metric">
-                  <span>实时在线 / 参赛</span>
-                  <strong id="qa-online" class="qa-online-val">0 / 0</strong>
-                </div>
-              </div>
-            </div>
-
-            <div class="s7-foot-row">
-              <a class="qa-github-badge" href="https://github.com/LilyCarry/personal-ime" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
-                <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
-                </svg>
-                <span>LilyCarry/personal-ime</span>
-              </a>
+              </aside>
             </div>
           </section>
 
@@ -1344,7 +1371,7 @@
       <div id="s1-door-wash" class="s1-door-wash" aria-hidden="true"></div>
     </main>
 
-    <!-- Right Docked Enlarged Live Leaderboard & Compact QR Sidebar (480px; Auto-hidden on Slide 01; Auto-opens on Slide 02..07) -->
+    <!-- Right Docked Enlarged Live Leaderboard & Compact QR Sidebar (480px; Auto-hidden on Slide 01 & Slide 08; Auto-opens on Slide 02..07) -->
     <aside id="stage-right" class="stage-right" aria-label="实时积分榜与扫码入口" hidden>
       <!-- Top: #1 Champion Throne Card -->
       <section class="throne-card" aria-label="当前榜首王座">
@@ -1407,12 +1434,12 @@
     </aside>
   </div>
 
-  <!-- 7-Slide Quick-Jump Chapter Drawer Overlay -->
-  <div id="loop-map-overlay" class="loop-map-overlay" hidden role="dialog" aria-modal="true" aria-label="7 页演讲章节目录">
+  <!-- 8-Slide Quick-Jump Chapter Drawer Overlay -->
+  <div id="loop-map-overlay" class="loop-map-overlay" hidden role="dialog" aria-modal="true" aria-label="8 页演讲章节目录">
     <div class="loop-map-card">
       <div class="loop-map-head">
         <div>
-          <span class="kicker">7-SLIDE DECK DIRECTORY · 10 分钟演讲章节速跳</span>
+          <span class="kicker">8-SLIDE DECK DIRECTORY · 10 分钟演讲章节速跳</span>
           <h3>点击任意章节卡片即刻聚焦切换（按 M 或 Esc 关闭）</h3>
         </div>
         <button id="close-map-btn" class="hud-btn hud-btn-solid" type="button">关闭目录 (M / Esc)</button>
@@ -1428,44 +1455,51 @@
 
         <button type="button" class="topo-node" data-topo="1">
           <span class="cd-num">02</span>
+          <span class="cd-tag">交互沙盒</span>
+          <strong class="cd-title">实时体验演练场</strong>
+          <span class="cd-desc">用厚德大道直观体验输入法特性、约战与实时榜</span>
+        </button>
+
+        <button type="button" class="topo-node" data-topo="2">
+          <span class="cd-num">03</span>
           <span class="cd-tag">问题与立项</span>
           <strong class="cd-title">为什么重做输入法</strong>
           <span class="cd-desc">微信输入法亮点 vs 闭源三大硬伤 → 雾凇出发</span>
         </button>
 
-        <button type="button" class="topo-node" data-topo="2">
-          <span class="cd-num">03</span>
+        <button type="button" class="topo-node" data-topo="3">
+          <span class="cd-num">04</span>
           <span class="cd-tag">产品定位</span>
           <strong class="cd-title">三大核心特点</strong>
           <span class="cd-desc">本地隐私 · 轻量低延迟 · 越用越懂你与游戏道具映射</span>
         </button>
 
-        <button type="button" class="topo-node" data-topo="3">
-          <span class="cd-num">04</span>
+        <button type="button" class="topo-node" data-topo="4">
+          <span class="cd-num">05</span>
           <span class="cd-tag">技术架构</span>
           <strong class="cd-title">三层重构雾凇输入法</strong>
           <span class="cd-desc">L1 雾凇召回 → L2 轻量 Ranker → L3 Qwen 29M 门控</span>
         </button>
 
-        <button type="button" class="topo-node" data-topo="4">
-          <span class="cd-num">05</span>
+        <button type="button" class="topo-node" data-topo="5">
+          <span class="cd-num">06</span>
           <span class="cd-tag">实测边界与路线图</span>
-          <strong class="cd-title">推理与路线图</strong>
+          <strong class="cd-title">实测对照与演进路线</strong>
           <span class="cd-desc">L2 .ort 重排底座、L3 PC 实测边界与后续演进路线</span>
         </button>
 
-        <button type="button" class="topo-node" data-topo="5">
-          <span class="cd-num">06</span>
+        <button type="button" class="topo-node" data-topo="6">
+          <span class="cd-num">07</span>
           <span class="cd-tag">团队协作</span>
           <strong class="cd-title">小组分工与 AI 协作者</strong>
           <span class="cd-desc">6 位成员职责卡片 + 极其极其聪明的豆包 &amp; DeepSeek</span>
         </button>
 
-        <button type="button" class="topo-node topo-node-wide" data-topo="6">
-          <span class="cd-num">07</span>
-          <span class="cd-tag">Q&amp;A · 互动交流</span>
-          <strong class="cd-title">互动提问与实时榜首</strong>
-          <span class="cd-desc">5 大推荐提问 + 实时同步当前 Arena 榜首最高分与冠军</span>
+        <button type="button" class="topo-node" data-topo="7">
+          <span class="cd-num">08</span>
+          <span class="cd-tag">Q&amp;A · 实时终局榜</span>
+          <strong class="cd-title">现场质询与实时榜单</strong>
+          <span class="cd-desc">全宽 Top 10 实时积分榜 + 扫码冲榜与开源仓库</span>
         </button>
       </div>
     </div>
@@ -1491,6 +1525,6 @@
     </div>
   </div>
 
-  <script src="/static/js/stage.js?v=13"></script>
+  <script src="/static/js/stage.js?v=14"></script>
 </body>
 </html>

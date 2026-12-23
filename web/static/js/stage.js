@@ -165,7 +165,9 @@
       return grid;
     }
 
-    function toSvg(text) {
+    function toSvg(text, opts) {
+      const bg = (opts && opts.bg) || "#ffffff";
+      const fg = (opts && opts.fg) || "#141820";
       const m = encodeBytes(text);
       const n = m.length;
       const q = 4;
@@ -176,7 +178,7 @@
           if (m[r][c] === 1) paths += `<rect x="${c + q}" y="${r + q}" width="1" height="1" />`;
         }
       }
-      return `<svg viewBox="0 0 ${t} ${t}" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="${t}" height="${t}" fill="#ffffff"/><g fill="#141820">${paths}</g></svg>`;
+      return `<svg viewBox="0 0 ${t} ${t}" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="${t}" height="${t}" fill="${bg}"/><g fill="${fg}">${paths}</g></svg>`;
     }
 
     return { toSvg };
@@ -187,22 +189,23 @@
   // ---------------------------------------------------------------------------
   const POLL_TIMEOUT_MS = 6000;
   const S1_KEYSTROKES = [
-    { text: "z", delay: 110, cands: ["在", "这", "中", "字", "自"] },
-    { text: "zi", delay: 155, cands: ["字", "自", "子", "资", "紫"] },
-    { text: "zi j", delay: 180, cands: ["自己", "资金", "直接", "自觉", "字节"] },
-    { text: "zi j s", delay: 165, cands: ["自己说", "自己算", "自己送", "自己去", "字节数"] },
-    { text: "zi j sh", delay: 140, cands: ["自己说", "自己上", "自己手", "自己生", "自己书"] },
-    { text: "zi j shu", delay: 150, cands: ["自己输", "自己书", "自己数", "自己属", "自己熟"] },
-    { text: "zi j shu r", delay: 170, cands: ["自己输入", "自己书人", "自己收入", "自己熟人", "自己属人"] },
-    { text: "zi j shu ru", delay: 145, cands: ["自己输入", "自己输如", "自己书入", "自己熟入", "自己数入"] },
-    { text: "zi j shu ru f", delay: 165, cands: ["自己输入法", "自己输如法", "自己书入法", "自己输入发", "自己收入法"] },
+    { text: "z", delay: 110, cands: ["在", "这", "中", "只", "自"] },
+    { text: "zh", delay: 135, cands: ["这", "中", "只", "之", "知"] },
+    { text: "zhi", delay: 145, cands: ["只", "之", "知", "直", "指"] },
+    { text: "zhi j", delay: 180, cands: ["直接", "指尖", "支架", "自己", "知己"] },
+    { text: "zhi j s", delay: 160, cands: ["直接说", "直接算", "直接送", "自己说", "直接上"] },
+    { text: "zhi j sh", delay: 135, cands: ["直接说", "直接上", "直接手", "直接书", "自己说"] },
+    { text: "zhi j shu", delay: 145, cands: ["直接输", "直接书", "直接数", "自己输", "指尖输"] },
+    { text: "zhi j shu r", delay: 165, cands: ["直接输入", "自己输入", "指尖输入", "直接收入", "直接书人"] },
+    { text: "zhi j shu ru", delay: 145, cands: ["直接输入", "自己输入", "指尖输入", "直接输如", "直接书入"] },
+    { text: "zhi j shu ru f", delay: 165, cands: ["直接输入法", "自己输入法", "指尖输入法", "直接输入发", "支架输入法"] },
   ];
   const S1_RERANK_FRAME = {
-    text: "zi j shu ru f",
+    text: "zhi j shu ru f",
     reranked: true,
-    cands: ["字己输入法", "自己输入法", "自己输如法", "字己输如法", "字节输入法"],
+    cands: ["知己输入法", "直接输入法", "自己输入法", "指尖输入法", "知己输如法"],
   };
-  const S1_COMMIT_TEXT = "字己输入法";
+  const S1_COMMIT_TEXT = "知己输入法";
 
   const state = {
     currentMod: 0,
@@ -220,6 +223,7 @@
     slide06Hydrated: false,
     s1Phase: "idle",
     s1Timers: [],
+    s1DoorWashTimer: null,
     hudHideTimer: null,
     hudHovering: false,
   };
@@ -235,6 +239,9 @@
     s1ImePopup: document.getElementById("s1-ime-popup"),
     s1CandList: document.getElementById("s1-cand-list"),
     s1Subline: document.getElementById("s1-subline"),
+    s1PortalQr: document.getElementById("s1-portal-qr"),
+    s1PortalInfo: document.getElementById("s1-portal-info"),
+    s1DoorWash: document.getElementById("s1-door-wash"),
     modules: Array.from(document.querySelectorAll(".module")),
     hudChapter: document.getElementById("hud-chapter-name"),
     hudLoopTag: document.getElementById("hud-loop-tag"),
@@ -246,7 +253,6 @@
     jumpBackLabel: document.getElementById("jump-back-label"),
     prevBtn: document.getElementById("prev-slide-btn"),
     nextBtn: document.getElementById("next-slide-btn"),
-    revealAllBtn: document.getElementById("reveal-all-btn"),
     toggleSidebarBtn: document.getElementById("toggle-sidebar-btn"),
     fullscreenBtn: document.getElementById("fullscreen-btn"),
     sidebar: document.getElementById("stage-right"),
@@ -346,6 +352,16 @@
     }
   }
 
+  function clearS1DoorWash() {
+    if (state.s1DoorWashTimer !== null) {
+      clearTimeout(state.s1DoorWashTimer);
+      state.s1DoorWashTimer = null;
+    }
+    if (dom.s1DoorWash) {
+      dom.s1DoorWash.classList.remove("is-flooding", "is-receding");
+    }
+  }
+
   function scheduleS1(fn, ms) {
     const id = setTimeout(() => {
       const i = state.s1Timers.indexOf(id);
@@ -394,7 +410,14 @@
 
   function resetSlide01() {
     clearS1Timers();
+    clearS1DoorWash();
     state.s1Phase = "idle";
+    if (dom.mod1) {
+      dom.mod1.classList.remove("is-portal", "is-door-opening", "is-leaving-door");
+    }
+    if (dom.s1PortalInfo) {
+      dom.s1PortalInfo.setAttribute("aria-hidden", "true");
+    }
     if (dom.s1TypedText) {
       dom.s1TypedText.textContent = "";
       dom.s1TypedText.classList.remove("is-committed");
@@ -490,12 +513,91 @@
     }, elapsed);
   }
 
+  function enterSlide01Portal() {
+    clearS1Timers();
+    if (dom.s1ImePopup) {
+      dom.s1ImePopup.classList.remove("is-visible", "is-reranked");
+      dom.s1ImePopup.setAttribute("aria-hidden", "true");
+    }
+    if (dom.s1TypedText) {
+      dom.s1TypedText.textContent = S1_COMMIT_TEXT;
+      dom.s1TypedText.classList.add("is-committed");
+    }
+    if (dom.s1Caret) {
+      dom.s1Caret.classList.remove("is-typing");
+      dom.s1Caret.classList.add("is-committed");
+    }
+    if (dom.s1Subline) {
+      dom.s1Subline.classList.add("is-visible");
+    }
+    state.s1Phase = "portal";
+    if (dom.mod1) {
+      dom.mod1.classList.remove("is-door-opening");
+      dom.mod1.classList.add("is-portal");
+    }
+    if (dom.s1PortalInfo) {
+      dom.s1PortalInfo.setAttribute("aria-hidden", "false");
+    }
+  }
+
+  function exitSlide01PortalToDone() {
+    clearS1Timers();
+    clearS1DoorWash();
+    if (dom.mod1) {
+      dom.mod1.classList.remove("is-portal", "is-door-opening");
+    }
+    if (dom.s1PortalInfo) {
+      dom.s1PortalInfo.setAttribute("aria-hidden", "true");
+    }
+    if (dom.s1TypedText) {
+      dom.s1TypedText.textContent = S1_COMMIT_TEXT;
+      dom.s1TypedText.classList.add("is-committed");
+    }
+    if (dom.s1Caret) {
+      dom.s1Caret.classList.remove("is-typing");
+      dom.s1Caret.classList.add("is-committed");
+    }
+    if (dom.s1Subline) {
+      dom.s1Subline.classList.add("is-visible");
+    }
+    state.s1Phase = "done";
+  }
+
+  function playSlide01DoorOpen() {
+    clearS1Timers();
+    clearS1DoorWash();
+    state.s1Phase = "opening";
+    if (dom.s1PortalInfo) {
+      dom.s1PortalInfo.setAttribute("aria-hidden", "true");
+    }
+    if (dom.mod1) {
+      dom.mod1.classList.add("is-door-opening");
+    }
+    scheduleS1(() => {
+      if (state.currentMod !== 0 || state.s1Phase !== "opening") return;
+      if (dom.s1DoorWash) {
+        dom.s1DoorWash.classList.remove("is-receding");
+        dom.s1DoorWash.classList.add("is-flooding");
+      }
+    }, 540);
+    scheduleS1(() => {
+      if (state.currentMod !== 0 || state.s1Phase !== "opening") return;
+      navigateToModule(1, { direction: "forward", doorTransition: true });
+    }, 1000);
+  }
+
   function advanceSlide01Action() {
     if (state.s1Phase === "idle") {
       playSlide01Sequence();
     } else if (state.s1Phase === "typing") {
       finishSlide01Immediate();
-    } else {
+    } else if (state.s1Phase === "done") {
+      enterSlide01Portal();
+    } else if (state.s1Phase === "portal") {
+      playSlide01DoorOpen();
+    } else if (state.s1Phase === "opening") {
+      clearS1Timers();
+      clearS1DoorWash();
       navigateToModule(1, { direction: "forward" });
     }
   }
@@ -509,16 +611,27 @@
       state.hudHovering = false;
       setHudRevealed(false);
       clearS1Timers();
+      state.s1Phase = "idle";
     } else {
       resetSlide01();
     }
   }
 
-  function navigateToModule(targetIdx, { direction = "auto", recordJump = false, returnNote = "" } = {}) {
+  function navigateToModule(targetIdx, { direction = "auto", recordJump = false, returnNote = "", doorTransition = false } = {}) {
     const idx = Math.max(0, Math.min(dom.modules.length - 1, targetIdx));
     if (idx === state.currentMod) return;
 
     const prevIdx = state.currentMod;
+    const useDoorTransition = Boolean(doorTransition && prevIdx === 0 && idx === 1);
+
+    clearS1Timers();
+    if (!useDoorTransition) {
+      clearS1DoorWash();
+      if (dom.mod1) {
+        dom.mod1.classList.remove("is-door-opening");
+      }
+    }
+
     if (recordJump) {
       const origin = dom.modules[prevIdx];
       state.jumpStack.push({
@@ -533,9 +646,13 @@
     state.currentMod = idx;
 
     dom.modules.forEach((mod, i) => {
-      mod.classList.remove("is-leaving-forward", "is-leaving-back", "is-active");
+      mod.classList.remove("is-leaving-forward", "is-leaving-back", "is-leaving-door", "is-active");
       if (i === prevIdx) {
-        mod.classList.add(forward ? "is-leaving-forward" : "is-leaving-back");
+        if (useDoorTransition) {
+          mod.classList.add("is-leaving-door");
+        } else {
+          mod.classList.add(forward ? "is-leaving-forward" : "is-leaving-back");
+        }
       } else if (i === idx) {
         mod.classList.add("is-active");
       }
@@ -552,6 +669,27 @@
 
     syncSlide01CoverState(idx);
 
+    if (useDoorTransition && dom.s1DoorWash) {
+      if (state.s1DoorWashTimer !== null) {
+        clearTimeout(state.s1DoorWashTimer);
+        state.s1DoorWashTimer = null;
+      }
+      requestAnimationFrame(() => {
+        if (!dom.s1DoorWash) return;
+        dom.s1DoorWash.classList.remove("is-flooding");
+        dom.s1DoorWash.classList.add("is-receding");
+        state.s1DoorWashTimer = setTimeout(() => {
+          state.s1DoorWashTimer = null;
+          if (dom.s1DoorWash) {
+            dom.s1DoorWash.classList.remove("is-receding");
+          }
+          if (dom.mod1 && state.currentMod !== 0) {
+            dom.mod1.classList.remove("is-door-opening", "is-leaving-door");
+          }
+        }, 520);
+      });
+    }
+
     dom.prevBtn.disabled = idx === 0;
     dom.nextBtn.disabled = idx === dom.modules.length - 1;
 
@@ -562,7 +700,6 @@
         setSidebarVisible(false, false);
       }
     }
-    updateRevealButtonLabel();
   }
 
   function popJumpBack() {
@@ -575,42 +712,6 @@
 
   function setMapOverlayVisible(open) {
     dom.mapOverlay.hidden = !open;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Progressive Reveal
-  // ---------------------------------------------------------------------------
-  function revealElement(node) {
-    if (!node) return;
-    node.classList.remove("is-veiled");
-    node.classList.add("is-revealed");
-    updateRevealButtonLabel();
-  }
-
-  function revealNextInCurrent() {
-    const mod = dom.modules[state.currentMod];
-    if (!mod) return false;
-    const veiled = Array.from(mod.querySelectorAll("[data-step].is-veiled"));
-    if (veiled.length > 0) {
-      veiled.sort((a, b) => Number(a.dataset.step) - Number(b.dataset.step));
-      revealElement(veiled[0]);
-      return true;
-    }
-    return false;
-  }
-
-  function revealAllInCurrent() {
-    const mod = dom.modules[state.currentMod];
-    if (!mod) return;
-    mod.querySelectorAll("[data-step].is-veiled").forEach(revealElement);
-    updateRevealButtonLabel();
-  }
-
-  function updateRevealButtonLabel() {
-    const mod = dom.modules[state.currentMod];
-    if (!mod) return;
-    const hasVeiled = mod.querySelectorAll("[data-step].is-veiled").length > 0;
-    dom.revealAllBtn.textContent = hasVeiled ? "展开本节" : "已全展开";
   }
 
   // ---------------------------------------------------------------------------
@@ -715,6 +816,9 @@
 
     if (dom.qrContainer) {
       dom.qrContainer.innerHTML = svgMarkup;
+    }
+    if (dom.s1PortalQr) {
+      dom.s1PortalQr.innerHTML = QR_ALGO.toSvg(playUrl, { bg: "#FAF7F0", fg: "#181A1F" });
     }
     if (dom.playUrlText) {
       dom.playUrlText.textContent = playUrl;
@@ -953,7 +1057,6 @@
 
     dom.prevBtn.addEventListener("click", () => navigateToModule(state.currentMod - 1, { direction: "back" }));
     dom.nextBtn.addEventListener("click", () => navigateToModule(state.currentMod + 1, { direction: "forward" }));
-    dom.revealAllBtn.addEventListener("click", revealAllInCurrent);
     dom.toggleSidebarBtn.addEventListener("click", () => setSidebarVisible(!state.sidebarVisible, true));
     dom.jumpBackBtn.addEventListener("click", popJumpBack);
 
@@ -976,12 +1079,6 @@
     dom.fullscreenBtn.addEventListener("click", () => {
       if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
       else document.exitFullscreen().catch(() => {});
-    });
-
-    document.querySelectorAll("[data-step]").forEach((node) => {
-      node.addEventListener("click", () => {
-        if (node.classList.contains("is-veiled")) revealElement(node);
-      });
     });
 
     if (dom.mod1) {
@@ -1041,12 +1138,25 @@
         navigateToModule(state.currentMod + 1, { direction: "forward" });
       } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
-        navigateToModule(state.currentMod - 1, { direction: "back" });
+        if (state.currentMod === 0) {
+          if (state.s1Phase === "opening") {
+            clearS1Timers();
+            clearS1DoorWash();
+            if (dom.mod1) dom.mod1.classList.remove("is-door-opening");
+            enterSlide01Portal();
+          } else if (state.s1Phase === "portal") {
+            exitSlide01PortalToDone();
+          } else if (state.s1Phase === "done" || state.s1Phase === "typing") {
+            resetSlide01();
+          }
+        } else {
+          navigateToModule(state.currentMod - 1, { direction: "back" });
+        }
       } else if (e.key === " ") {
         e.preventDefault();
         if (state.currentMod === 0) {
           advanceSlide01Action();
-        } else if (!revealNextInCurrent()) {
+        } else {
           navigateToModule(state.currentMod + 1, { direction: "forward" });
         }
       } else if (e.key === "b" || e.key === "B") {
@@ -1069,7 +1179,6 @@
     hydrateSlide06Images();
   }
   syncSlide01CoverState(state.currentMod);
-  updateRevealButtonLabel();
   rescaleDeckStage();
   loadEndpointsConfig().then(() => {
     pollLeaderboard();
